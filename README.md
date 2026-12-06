@@ -81,12 +81,12 @@ The glitch names, and years of routing and glitch research behind them, come fro
 
 ## Who made this
 
-I'm Wizard, [bodencrouch](https://github.com/bodencrouch) on GitHub. I mod KotOR, and I wanted frame advance in it badly enough to build it.
+Built by [Kolto Labs](https://github.com/kolto-labs). I mod KotOR, and I wanted frame advance in it badly enough to build it.
 
 Emulated games got save states, rewind and frame advance a long time ago. KotOR never did. It isn't emulated: it's a Windows program that reads the wall clock and asks DirectInput for keys, so there was nothing to hang those tools on. I'm building KPHarness so it can have them too, without changing the game's rules.
 
 ## Money
 
-KPHarness is free and open source. It is not a registered nonprofit. Donations are appreciated and never required: [GitHub Sponsors](https://github.com/sponsors/bodencrouch).
+KPHarness is free and open source. It is not a registered nonprofit. Donations are appreciated and never required: [Patreon](https://www.patreon.com/koltolabs).
 
 Not affiliated with Lucasfilm, Disney, BioWare, Obsidian or Aspyr. No game files are included; bring your own copy.
