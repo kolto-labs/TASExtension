@@ -306,6 +306,8 @@ class BundleSink:
                 flags |= TickFlag.RESTORE_POINT
             last = t == report.tick
             sub = meta.get("subticks", report.subticks if last else 0)
+            if sub > 65535:
+                raise RunError(f"tick {t} exceeds the HOLO subtick field")
             if sub:
                 flags |= TickFlag.HOLD
             if not rp:

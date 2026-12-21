@@ -130,6 +130,8 @@ def pin_env(cfg: Mapping[str, Any]) -> EnvPin:
     modules: list[str] = []
     exe_sha = text = render = shim = ""
     extra = {"backend": backend}
+    if backend != "pysim":
+        extra["boundary"] = "host-bound"
     if backend in ("pysim", "simgame"):
         extra.update({"sim.seed": str(cfg["sim"]["seed"]), "sim.pages": str(cfg["sim"]["pages"])})
     if backend == "pysim":
@@ -174,7 +176,7 @@ def pin_env(cfg: Mapping[str, Any]) -> EnvPin:
         exe_sha256=exe_sha, text_sha256=text, files=files, render=render, modules=tuple(modules),
         shim_sha256=shim, clock={k: cfg["clock"][k] for k in _CLOCK_KEYS},
         profile=profile_obj(cfg) if "profile" in pin else {"id": cfg["portable"]["profile"]},
-        threads="join" if threads == "auto" else threads, mask_registry=mask, extra=extra,
+        threads=("slots" if backend == "shim" else "join") if threads == "auto" else threads, mask_registry=mask, extra=extra,
         gl_renderer=cfg["gl"]["driver"] if "gl_driver" in pin else "",
         wine=_wine_version(g["wine"]) if proc and g["wine"] and "wine" in pin else "",
         prefix_sha256=(file_sha256(prefix / ".update-timestamp") if proc and g["wine"] and "prefix" in pin

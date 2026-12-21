@@ -18,3 +18,9 @@ package-dir = { "" = "KPTASInterface" }
 [tool.setuptools.packages.find]
 where = ["KPTASInterface"]
 include = ["kptas*"]
+
+[tool.setuptools.data-files]
+"share/stasis" = ["demo/public/index.html", "demo/public/style.css", "demo/public/favicon.svg", "demo/public/_headers"]
+"share/stasis/js" = ["demo/public/js/*.js"]
+"share/stasis/examples" = ["KPTASInterface/examples/libtas.toml", "KPTASInterface/examples/libtas.score"]
+"share/stasis/docs" = ["KPTASInterface/docs/libtas.md", "KPTASInterface/docs/live.md"]

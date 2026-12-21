@@ -4,6 +4,21 @@
 
 This queue starts from f0b28e4. All boxes are open. A box means the complete outcome is outstanding even when parts exist. P0–P3 are recommended engineering order. M0–M5 are the original evidence gates. Keep separate status for **source integrated**, **observed on a pinned build**, and **independently reproduced**. No runtime work was performed for this audit.
 
+## Source progress after the audit
+
+See [live editing and limitations](live.md). The original audit describes f0b28e4. The following changes are source work only. Boxes below represent complete outcomes, including evidence where required.
+
+| Items | Implemented since the audit | Remaining work |
+|---|---|---|
+| 01–03 | Paired native checkout command and wire version guard. Managed libTAS owns movie input, slots and time. Event projection records score spans. | Shared game gate and input poll trace across native and movie paths. |
+| 04–08 | Corrected input encoding, digest widths, event objects, early clock, capture order, operation flags and wait reporting. Added capture sweeps, capacity checks and stricter configuration. Restricted unqualified receipts and raw restores. | Complete native feature negotiation, per-setting enforcement, fully paired SimGame transport and full module admission. |
+| 09–12 | Staged tree check, prefix and wineserver fingerprints, private control directory, indexed frame window, range moves, user-resolved syncs and expectations. | Remote control transport, real consumed input feedback, live pointer editing and automatic event detection. |
+| 13–17 | Explicit projected restart, single-process rewind, provisional slot ledger, immutable branch movies, undo/redo and selected-head export. | Actual process outcome supervision, save acknowledgements, automatic boot fallback, sparse movie rewrite, crash recovery UI and long capture review. |
+| 18–22 | GOG K1 read-only samples, load completion object, expected-root comparison and wire limits. | Load polling, worker scheduling, complete event and watch family, gameplay observers and remaining unsupported native verbs. |
+| 23–27 | Periodic sweep request, final save manifests, refusal of unsafe restore claims and lab-only raw page restoration. | Complete file overlays, virtual objects, admission, independent sweeps, continuation, driver, audio and movie state restoration. |
+| 28–30 | Comparison of sampled fields and final game files, host-bound native pins, stricter judge and hands-off handling, encoded OSD request. | Independent game judge, complete runtime provenance, measured video timing, human review and full hands-off evidence. |
+| 31–34 | Build-scoped observer, installer browser data, draft video transcription with manual review metadata. | Runner-reviewed routes, portable profile implementation, Steam/K2 instrumentation, Windows delivery and review of inferred input. |
+
 ## P0 · Establish one execution path and remove misleading success signals
 
 - [ ] **01 · Select the integration baseline.** Inventory available native revisions and pair each client with its actual wire server and build. Reuse compatible fixes before editing legacy C. Document which artifacts ship and resolve the language and directory differences from D7. Keep unsupported pairs from negotiating successfully.

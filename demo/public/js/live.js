@@ -12,13 +12,14 @@ panel.innerHTML = `
     <label>Frame <input id="target" type="number" min="2"></label>
     <button data-op="seek">Rewind</button>
   </div>
-  <small></small>
+  <small></small><p id="live-sample"></p>
   <pre></pre>
   <div class="live-row">
     <label>Key <input id="live-key" value="enter"></label>
     <label>From <input id="old" type="number" min="1"></label>
     <label>To <input id="new" type="number" min="1"></label>
-    <button data-op="move">Move key</button>
+    <label>Length <input id="live-length" type="number" min="1" value="1"></label>
+    <button data-op="move">Move input</button>
   </div>
   <div class="live-row">
     <button data-op="undo">Undo</button><select aria-label="Child branch"></select>
@@ -60,6 +61,11 @@ async function refresh() {
     el('small').textContent = 'Requested slots  ' + Object.entries(view.slots).map(([i,n])=>i+' @ '+n).join('  ');
     el('pre').textContent = view.rows.map(([n,hz,text]) =>
       (n === view.frame ? '▶ ' : '  ') + String(n).padStart(8) + '   ' + hz + ' Hz   ' + text).join('\n');
+    const s = view.sample;
+    el('#live-sample').textContent = s?.mapped
+      ? 'K1 sample at '+s.frame+' · Reinitializing '+s.reinitializing+' · VSync '+s.vsync+
+        ' · Ambient words '+(s.ambient_available ? s.ambient0+' / '+s.ambient1 : 'unavailable')
+      : 'No mapped K1 sample';
     const select = el('select');
     if (select.dataset.branch !== String(view.branch)) {
       select.replaceChildren(...view.children.map(i=>new Option('Branch '+i, i)));
@@ -73,7 +79,7 @@ panel.querySelectorAll('[data-op]').forEach(button => button.onclick = async () 
   sending = true;
   try {
     const cmd = {id:view.id+1, op:button.dataset.op, key:el('#live-key').value.trim(),
-      old:el('#old').value, new:el('#new').value, target:el('#target').value,
+      length:el('#live-length').value, old:el('#old').value, new:el('#new').value, target:el('#target').value,
       branch:el('select').value};
     const handle = await directory.getFileHandle('command.json',{create:true});
     const out = await handle.createWritable();

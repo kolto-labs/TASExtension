@@ -5,9 +5,8 @@ import os
 import shutil
 import subprocess
 import time
-from pathlib import Path
 
-from .libtas import KEYS, movie_data, move_key, read_frame
+from .libtas import BUTTONS, KEYS, movie_data, move_key, read_frame
 from .supervisor import TelosError
 
 
@@ -35,6 +34,11 @@ local slots, edits, generation = {}, {}, 0
 local log = assert(io.open(root.."actions.tsv","w"))
 log:setvbuf("line")
 local result, previous = "ready", -1
+local function fail(n, reason)
+    local f = assert(io.open(root.."live-failed","a"))
+    f:write(n,"\t",reason,"\n")
+    f:close()
+end
 local function publish(n)
     local out = assert(io.open(root.."position.tmp","w"))
     out:write(seq," ",n," ",held and "held" or "playing"," ",result)
@@ -51,6 +55,7 @@ callback.onFrame(function()
             result = "returned"
             log:write("return\t",n,"\n")
         else
+            fail(n,"load_failed")
             result, held, stopAt = "load_failed", true, nil
         end
         pending = nil
@@ -65,7 +70,7 @@ callback.onFrame(function()
     repeat
         local f = io.open(root.."operation","r")
         if f then
-            local id,op,a,b,c = f:read("*n","*n","*n","*n","*n")
+            local id,op,a,b,c,len = f:read("*n","*n","*n","*n","*n","*n")
             f:close()
             if id == seq+1 then
                 seq, result = id, "accepted"
@@ -80,8 +85,14 @@ callback.onFrame(function()
                     else result = "invalid_slot" end
                 elseif op == 5 then
                     if held and n <= math.min(b,c) then
-                        edits[b], edits[c] = edits[b] or {}, edits[c] or {}
-                        edits[b][a], edits[c][a] = 0,1
+                        for i=b,b+len-1 do
+                            edits[i] = edits[i] or {}
+                            edits[i][a] = 0
+                        end
+                        for i=c,c+len-1 do
+                            edits[i] = edits[i] or {}
+                            edits[i][a] = 1
+                        end
                         for slot,at in pairs(slots) do
                             if at >= math.min(b,c)-1 then slots[slot] = nil end
                         end
@@ -95,6 +106,7 @@ callback.onFrame(function()
             runtime.sleepMS(20)
             idle = idle+1
             if idle >= 15000 then
+                fail(n,"controller_timeout")
                 result,held = "controller_timeout",false
                 publish(n)
             end
@@ -115,8 +127,19 @@ callback.onInput(function()
         for value=0,1 do
             for key,want in pairs(patch) do
                 if want == value then
-                    input.setKey(key,want)
-                    log:write("input\t",n,"\t",key,"\t",input.getKey(key),"\n")
+                    local seen
+                    if key < 0 then
+                        input.setMouseButtons(-key-1,want)
+                        seen = input.getMouseButtons(-key-1)
+                    else
+                        input.setKey(key,want)
+                        seen = input.getKey(key)
+                    end
+                    log:write("input\t",n,"\t",key,"\t",seen,"\n")
+                    if seen ~= want then
+                        fail(n,"input_failed")
+                        held, result = true,"input_failed"
+                    end
                 end
             end
         end
@@ -139,11 +162,15 @@ class Editor:
         self.head = self.seq = self.request = 0
         self.pending = None
         self.error = ""
+        self.last_view = None
         self.pin = pin
         self.commit()
 
     def commit(self):
+        from .libtas_session import digest
         self.current = self.branches / self.history[self.head]["movie"]
+        if digest(self.current) != self.history[self.head]["sha256"]:
+            raise TelosError("branch movie changed outside the controller")
         data = dict(head=self.head, history=self.history, pin=self.pin, verified=False)
         atomic(self.branches / "history.json", json.dumps(data))
         self.inputs, self.rate, self.count = movie_data(self.current)
@@ -172,6 +199,7 @@ class Editor:
         from .libtas_session import digest
         op = req["op"]
         args = [0, 0, 0]
+        length = 1
         code = {"pause":1, "play":2, "step":3, "seek":4, "move":5, "undo":5, "redo":5}[op]
         if code >= 3 and state != "held":
             raise ValueError("pause first")
@@ -188,8 +216,11 @@ class Editor:
                     raise ValueError("rewind to before both inputs first")
                 child = len(self.history)
                 path = self.branches / f"{child}.ltm"
-                move_key(self.current, path, key, old, new, 1)
-                entry = dict(parent=self.head, key=key, old=old, new=new,
+                length = int(req.get("length",1))
+                if not 1 <= length <= 36000:
+                    raise ValueError("live ranges must span 1..36000 frames")
+                move_key(self.current, path, key, old, new, length)
+                entry = dict(parent=self.head, length=length, key=key, old=old, new=new,
                              movie=path.name, sha256=digest(path), fork=min(old,new))
                 self.history.append(entry)
             else:
@@ -202,14 +233,20 @@ class Editor:
                     raise ValueError("select a direct child for redo")
                 child = item["parent"] if undo else index
                 key, old, new = item["key"], item["old"], item["new"]
+                length = item["length"]
                 if undo:
                     old, new = new, old
                 if min(old,new) < n:
                     raise ValueError("rewind before the edit first")
-            args = [KEYS[key], old, new]
+            args = [-1-BUTTONS.index(key) if key in BUTTONS else KEYS[key], old, new]
             self.pending = child
+        if code == 5:
+            # Persist the proposed edit before dispatch. On a crash the
+            # committed head remains authoritative until the acknowledgement.
+            atomic(self.branches/"proposed.json", json.dumps(dict(
+                head=self.head, pending=self.pending, history=self.history)))
         self.seq += 1
-        atomic(self.work / "operation", " ".join(map(str, [self.seq, code, *args]))+"\n")
+        atomic(self.work / "operation", " ".join(map(str, [self.seq, code, *args, length]))+"\n")
 
     def poll(self):
         pos = self.work / "position"
@@ -238,7 +275,23 @@ class Editor:
                     id=self.request, busy=int(ack)!=self.seq, error=self.error,
                     branch=self.head, rows=self.window(min(n,self.count-1)),
                     children=[i for i,item in enumerate(self.history) if item.get("parent")==self.head])
-        atomic(self.control / "status.json", json.dumps(view))
+        if self.pin.get("observer"):
+            path = self.work / "observations.tsv"
+            if path.is_file():
+                with path.open("rb") as trace:
+                    trace.seek(max(0, os.fstat(trace.fileno()).st_size-512))
+                    lines = trace.read().splitlines()
+                if lines and len(lines[-1].split()) == 9:
+                    from .libtas_evidence import FIELDS
+                    view["sample"] = dict(zip(FIELDS, map(int,lines[-1].split())))
+        if view == self.last_view:
+            return
+        self.last_view = view
+        # Status is disposable. Avoid an fsync on every browser update.
+        status = self.control / "status.json"
+        tmp = self.control / "view.tmp"
+        tmp.write_text(json.dumps(view),encoding="ascii")
+        tmp.replace(status)
 
     def run(self, argv, env, cwd):
         with subprocess.Popen(argv, env=env, cwd=cwd) as proc:

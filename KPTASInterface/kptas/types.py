@@ -1075,7 +1075,10 @@ class EnvPin:
     def key(self) -> str:
         """Determinism key: sha256 of the canonical key inputs (plus the host fingerprint when native)."""
         obj = self.to_obj()
-        if self.portable:
+        # A requested profile does not prove that each host fact was served.
+        # Keep historical pins readable. New process-backed pins opt in to
+        # recording the host until a qualified boundary is implemented.
+        if self.portable and self.extra.get("boundary") != "host-bound":
             for k in self.HOST_FIELDS:
                 del obj[k]
         return hashlib.sha256(canonical_json(obj)).hexdigest()

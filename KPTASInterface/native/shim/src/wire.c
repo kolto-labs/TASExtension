@@ -7,11 +7,8 @@
  * step, input, wait, digest, mem.read, semantic.read, gate, restore, verify,
  * stats, bye (and quit). Others: unsupported.
  *
- * Tiers: an unlocked session behaves like tas. Verbs whose verbclass writes
- * game state outside the game's own recorded states (mem.write,
- * semantic.apply) are refused unless tier.lock chose lab. restore rewinds to
- * one of the game's own recorded states (verbclass restore) and is allowed in
- * tas. */
+ * Require hello, tier lock and clock before start. Full resource restore
+ * remains unqualified. Raw restore and memory writes are lab only. */
 #include "shim.h"
 
 int g_wire_ok;
@@ -32,7 +29,7 @@ static int g_sub_tick = 0;
 static i64 g_start_id = -1, g_step_id = -1, g_wait_id = -1;
 static u64 g_step_left;
 static char g_wait_event[32];
-static u64 g_wait_deadline;
+static u64 g_wait_deadline, g_wait_begin;
 static u32 g_wait_base;
 static int g_release;
 static input_t g_input;          /* held input for the running request */
@@ -537,6 +534,7 @@ static void handle(char *line, u32 len, int phase) {
             if (l >= sizeof g_wait_event) l = sizeof g_wait_event - 1;
             memcpy(g_wait_event, ev, l);
             g_wait_event[l] = 0;
+            g_wait_begin = g_gate.tick;
             g_wait_deadline = g_gate.tick + (u64)jint(jget(args, "timeout"), 1800);
             g_wait_base = g_load_done_count;
             g_wait_id = id;
@@ -770,7 +768,7 @@ void wire_gate_hook(void) {
         if (fired || g_gate.tick >= g_wait_deadline) {
             buf_t b;
             reply_begin(&b, g_wait_id);
-            step_report(&b, fired ? 1 : 0);
+            step_report(&b, (int)(g_gate.tick - g_wait_begin));
             reply_end(&b);
             g_wait_id = -1;
         } else hold = 0;

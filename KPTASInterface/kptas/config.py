@@ -63,7 +63,7 @@ DEFAULTS: dict[str, Any] = {
         "context": "auto",
         "entry_trampoline": True,
         "forbid_mapped_gl": True,
-        "max_subticks": 100000,
+        "max_subticks": 65535,
     },
     "clock": {
         "mode": "auto",
@@ -128,7 +128,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "threads": {
         "model": "auto",
-        "slots": 16,
+        "slots": 8,
         "order": "fifo_by_vtid",
         "hang_guard_ms": 10000,
         "preload_miles_providers": True,
@@ -363,7 +363,7 @@ RANGES: dict[str, tuple[int, int]] = {
     "shim.port": (0, 65535),
     "phasor.port": (0, 65535),
     "shim.ring_mb": (1, 512),
-    "tick.max_subticks": (1, 1 << 31),
+    "tick.max_subticks": (1, 65535),
     "clock.hz": (1, 1000),
     "clock.scale": (1, 10000),
     "clock.qpf_hz": (1_000_000, 1 << 40),
@@ -516,6 +516,20 @@ def _derive(cfg: dict[str, Any]) -> None:
         cfg["portable"]["profile"] = "native" if hands_off else DEFAULT_PROFILE
 
     backend = run["backend"]
+    if backend == "shim":
+        if cfg["threads"]["model"] not in ("auto","slots") or cfg["threads"]["slots"] != 8:
+            _fail("the paired shim uses eight serial worker slots")
+        cfg["threads"]["model"] = "slots"
+        if cfg["arena"]["base"] not in ("auto",0x31000000) or cfg["arena"]["size_mb"] != 1024:
+            _fail("the paired K1 shim requires a 1024 MiB arena at 0x31000000")
+        cfg["arena"]["base"] = 0x31000000
+        if cfg["tick"]["context"] == "inline":
+            _fail("the paired shim requires fiber context")
+        cfg["tick"]["context"] = "fiber"
+        if cfg["input"]["dinput"] != "virtual_device" or inp["path"] != "dinput":
+            _fail("the paired shim requires virtual DirectInput")
+        if cfg["capture"]["tracker"] == "full_hash":
+            _fail("full_hash tracking is unavailable on this shim")
     mode = SeekMode(seek["mode"])
     cmode = ClockMode(clock["mode"])
     t = tier.label

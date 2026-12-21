@@ -438,6 +438,8 @@ class ShimBackend:
     # ------------------------------------------------------------------ ticks
 
     def _note_events(self, rep: StepReport) -> StepReport:
+        if rep.subticks > self.cfg["tick"]["max_subticks"]:
+            raise BackendError(f"subtick limit exceeded at tick {rep.tick}")
         self._events.extend(rep.events)
         self._tick = rep.tick
         return rep
@@ -451,7 +453,7 @@ class ShimBackend:
             raise BackendError("only unqualified load.done is observable on this shim")
         res = self._call("wait", {"event": event, "arg": arg, "timeout": timeout_ticks,
                                   **_step_input(note)}, timeout_s=0)
-        self.last_waited = res.get("waited")
+        self.last_waited = int(res["tick"]) - self._tick
         return self._note_events(StepReport.from_wire(res))
 
     def input(self, note: Any) -> int:

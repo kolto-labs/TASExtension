@@ -137,6 +137,10 @@ def assess(b: Bundle, cfg: Mapping[str, Any] | None = None) -> Assessment:
     if not seal:
         checks.append("unsealed: the tier is final only when the run is sealed")
     why = []
+    if backend in ("pysim", "simgame"):
+        why.append("simulator receipts cannot qualify game playback")
+    if not seal:
+        why.append("missing final seal")
     if eff < Tier.TAS:
         why.append(f"effective tier {eff.label} is below tas")
     if authored:
@@ -208,10 +212,10 @@ class _PlaceStart:
     def __init__(self, inner: Any, blob: bytes) -> None:
         self._inner, self._blob = inner, blob
 
-    def attach(self, cfg: Any, env: Any) -> Any:
-        caps = self._inner.attach(cfg, env)
+    def start(self) -> Any:
+        # Supervisor has negotiated the tier and clock before this boundary.
         self._inner.files("put", self._blob)
-        return caps
+        return self._inner.start()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)

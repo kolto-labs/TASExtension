@@ -133,7 +133,7 @@ def build_header(cfg: Mapping[str, Any], score: CompiledScore, env: EnvPin) -> H
         return Header(game=cfg["run"]["game"], build=cfg["run"]["build"], exe_sha256=env.exe_sha256,
                       tier=cfg["run"]["tier"], hz=cfg["clock"]["hz"], clock=cfg["clock"]["mode"],
                       scale=cfg["clock"]["scale"], seek=cfg["seek"]["mode"],
-                      threads="join" if threads == "auto" else threads,
+                      threads=env.threads if threads == "auto" else threads,
                       start=score.header.get("start") or "boot",
                       keyframe_every=cfg["seek"]["keyframe_every"], codec=cfg["store"]["codec"],
                       profile=cfg["portable"]["profile"], determinism_key=env.key())
@@ -606,6 +606,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     lt = sub.add_parser("libtas", help="convert, record or play libTAS movies")
     actions = lt.add_subparsers(dest="action", required=True, parser_class=_Parser)
+    from kptas.movie_route import freeze
+    s = cmd("freeze", freeze, "freeze reviewed event frames into a linear movie", actions)
+    s.add_argument("source", type=Path)
+    s.add_argument("--events", type=Path, required=True)
+    s.add_argument("--out", type=Path, required=True)
+    from kptas.transcription import transcribe
+    s = cmd("transcribe", transcribe, "draft a score from visible NohBoard controls", actions)
+    s.add_argument("source", type=Path)
+    s.add_argument("--layout", type=Path, required=True)
+    s.add_argument("--game", choices=("k1","k2"), required=True)
+    s.add_argument("--out", type=Path, required=True)
     for action in ("export", "import"):
         s = cmd(action, movie_command, "score to .ltm" if action == "export" else ".ltm to score", actions)
         s.add_argument("source", type=Path)

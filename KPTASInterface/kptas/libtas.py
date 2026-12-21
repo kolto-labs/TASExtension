@@ -317,8 +317,8 @@ def correct_movie(path, dest, at, length, inputs):
 def move_key(path, dest, key, at, to, length):
     """Shift one key's range in the native input stream without rebuilding pointer or clock fields."""
     files, base, count = movie_data(path)
-    if key not in KEYS or at == to or length < 1 or min(at, to) < 1 or max(at, to) + length > count:
-        raise TelosError(f"choose a keyboard key and two different ranges within frames 1..{count - 1}")
+    if (key not in KEYS and key not in BUTTONS) or at == to or length < 1 or min(at, to) < 1 or max(at, to) + length > count:
+        raise TelosError(f"choose a key or mouse button and two different ranges within frames 1..{count - 1}")
     rows = io.BytesIO()
     for i, row in enumerate(io.BytesIO(files["inputs"])):
         remove, add = at <= i < at + length, to <= i < to + length
@@ -329,6 +329,21 @@ def move_key(path, dest, key, at, to, length):
             except ValueError as exc:
                 raise TelosError(f"cannot edit frame {i}: {exc}") from exc
             fields = text.split("|")[1:-1]
+            if key in BUTTONS:
+                m = next((j for j, f in enumerate(fields) if f.startswith("M")), None)
+                if m is None:
+                    fields.append("M0:0:R:.....:0")
+                    m = len(fields)-1
+                parts = fields[m].split(":")
+                mask = list(parts[3])
+                button = BUTTONS.index(key)
+                if remove != (mask[button] != "."):
+                    raise TelosError(f"{key} is missing at source or already down at destination frame {i}")
+                mask[button] = str(button+1) if add else "."
+                parts[3] = "".join(mask)
+                fields[m] = ":".join(parts)
+                rows.write(("|"+"|".join(fields)+"|\n").encode())
+                continue
             index = next((j for j, f in enumerate(fields) if f.startswith("K")), None)
             keys = [] if index is None else fields.pop(index)[1:].split(":")
             present = next((v for v in keys if int(v, 16) == KEYS[key]), None)

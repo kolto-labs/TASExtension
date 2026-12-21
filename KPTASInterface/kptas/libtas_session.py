@@ -399,8 +399,8 @@ def compare_runs(left, right):
     if left.samefile(right):
         raise TelosError("select two distinct sessions")
     a, b = checked_capture(left), checked_capture(right)
-    for key in ("pin", "movie_sha256"):
-        if a.get(key) != b.get(key):
+    for key in ("pin", "movie_sha256", "initialized_prefix_sha256"):
+        if not a.get(key) or a.get(key) != b.get(key):
             raise TelosError(f"cannot compare sessions with different {key}")
     from .libtas_evidence import compare_observations
     compare_observations(left, right, a, b)
@@ -412,6 +412,25 @@ def compare_runs(left, right):
                     return 1
     print("Frame timing and decoded capture match. Engine state and tier remain unverified.")
     return 0
+
+
+MOVIE_OPTIONS = {
+    "run": {"backend", "game", "tier", "out_dir"},
+    "game": {"dir", "exe", "wine", "wineprefix", "display"},
+    "clock": {"mode", "scale", "hz", "uptime0_ms", "initial_realtime"},
+    "score": {"include_dirs"},
+}
+
+
+def movie_options(ctx, cfg):
+    raw, source = ctx.raw()
+    unsupported = [f"{section}.{key}" for section, values in raw.items() for key in values
+                   if key not in MOVIE_OPTIONS.get(section, ())]
+    if unsupported:
+        raise TelosError(f"{source}: unsupported libTAS options {', '.join(unsupported)}. "
+                         "Use a dedicated movie configuration.")
+    return {section: {key: cfg[section][key] for key in sorted(keys)}
+            for section, keys in MOVIE_OPTIONS.items()}
 
 
 def session_command(ctx, args):
@@ -432,6 +451,7 @@ def session_command(ctx, args):
     cfg = ctx.cfg(score.header if score else None, run__backend="libtas")
     if cfg["run"]["tier"] == "hands-off" or cfg["clock"]["mode"] != "virtual" or cfg["clock"]["scale"] != 100:
         raise TelosError("libTAS sessions need virtual time at scale 100 and cannot be hands-off")
+    options = movie_options(ctx, cfg)
     exe = game_path(ctx, cfg, args.exe)
     if not exe.is_file() or exe.is_symlink():
         raise TelosError("expected the Windows game executable")
@@ -460,7 +480,7 @@ def session_command(ctx, args):
     work.mkdir(mode=0o700, parents=True, exist_ok=False)
     (work / ".gitignore").write_text("*\n", encoding="ascii")
     movie = work / "movie.ltm"
-    info = {"format": FORMAT, "status": "preparing", "tier": "unverified",
+    info = {"configuration":options, "format": FORMAT, "status": "preparing", "tier": "unverified",
             "mode": "record" if recording else "play", "clock": "libTAS frame"}
     save_manifest(work, info)
     try:
@@ -531,7 +551,7 @@ def session_command(ctx, args):
         save_manifest(work, info)
         stage_prefix(template, work, wine, env)
         info["initialized_prefix_sha256"] = tree_digest(work / "prefix")
-        info["settings"] = {"time_owner":"libtas", "input_owner":"libtas",
+        info["settings"] = {"executable":exe.name, "time_owner":"libtas", "input_owner":"libtas",
                             "rate":base, "frame_zero":"startup", "engine_gate":False,
                             "observer":profile, "prefix_isolation":"private_copy",
                             "osd_capture":True, "portable":False}
@@ -560,6 +580,7 @@ def session_command(ctx, args):
             result = editor.run(argv, env, game.parent)
             info["selected_branch"] = editor.head
             info["history_sha256"] = digest(editor.branches / "history.json")
+            info["actions_sha256"] = digest(work / "actions.tsv")
         else:
             result = subprocess.run(argv, env=env, cwd=game.parent)
         info["exit_code"] = result.returncode
@@ -595,6 +616,9 @@ def session_command(ctx, args):
         if args.non_interactive and (summary["last"] != count - 1 or
                                      (not args.rewind and not info["complete_linear_playback"])):
             raise TelosError("playback ended early or diverged from the movie frame sequence")
+        if live:
+            if (work/"live-failed").exists():
+                raise TelosError("libTAS did not accept a requested correction or rewind, see actions.tsv")
         if args.capture:
             info["media_sha256"] = capture_hashes(work)
             info["capture_sha256"] = digest(work / "capture.mkv")
