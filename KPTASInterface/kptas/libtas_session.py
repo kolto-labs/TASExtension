@@ -54,6 +54,13 @@ def tool(name):
     return Path(found).absolute()
 
 
+def tool_in_path(name, env):
+    found = shutil.which(name, path=env["PATH"])
+    if not found:
+        raise TelosError(f"missing {name} alongside Wine")
+    return Path(found)
+
+
 def game_path(ctx, cfg, exe=None):
     if exe is not None:
         return Path(exe).expanduser().resolve(strict=True)
@@ -299,7 +306,7 @@ def check_parent(spec, files, base, pin):
             try:
                 xhz, xin = read_frame(x.decode("ascii").strip(), base)
                 yhz, yin = read_frame(y.decode("ascii").strip(), base)
-                if xhz == yhz and sorted(xin.split()) == sorted(yin.split()):
+                if xhz == yhz and xin == yin:
                     continue
             except ValueError:
                 pass
@@ -395,6 +402,8 @@ def compare_runs(left, right):
     for key in ("pin", "movie_sha256"):
         if a.get(key) != b.get(key):
             raise TelosError(f"cannot compare sessions with different {key}")
+    from .libtas_evidence import compare_observations
+    compare_observations(left, right, a, b)
     for name in ("frames.tsv", "media.framehash"):
         with (left / name).open("rb") as x, (right / name).open("rb") as y:
             for i, (before, after) in enumerate(zip_longest(x, y), 1):
@@ -500,10 +509,15 @@ def session_command(ctx, args):
             args.checkpoint_every = None
             extra = controller_script(work, interval, count)
             info["live"] = True
+        from .libtas_evidence import identify, observer, seal_observations
+        profile = identify(exe)
+        extra += observer(work, profile, count)
         script.write_text(extra + session_script(work, args, count, plan), encoding="ascii")
         env = runtime_env(ctx, cfg, wine, work)
         settings(work, exe, base)
-        pin = {"exe": digest(exe), "wine": digest(wine), "libtas": digest(binary),
+        pin = {"observer": profile, "wineserver": digest(tool_in_path("wineserver", env)),
+               "platform": list(os.uname()[i] for i in (0,2,4)),
+               "exe": digest(exe), "wine": digest(wine), "libtas": digest(binary),
                "game_tree": tree_digest(exe.parent), "prefix": tree_digest(template) if template else "new",
                "fps": base, "game": exe.name, "settings": tree_digest(work / "config")}
         if not recording:
@@ -516,6 +530,11 @@ def session_command(ctx, args):
         info["status"] = "staging"
         save_manifest(work, info)
         stage_prefix(template, work, wine, env)
+        info["initialized_prefix_sha256"] = tree_digest(work / "prefix")
+        info["settings"] = {"time_owner":"libtas", "input_owner":"libtas",
+                            "rate":base, "frame_zero":"startup", "engine_gate":False,
+                            "observer":profile, "prefix_isolation":"private_copy",
+                            "osd_capture":True, "portable":False}
         # Wine delegates file writes to wineserver, outside libTAS file interception.
         # A separate copy keeps quicksaves and edits out of the source install.
         for root, dirs, files in os.walk(exe.parent, onerror=_raise):
@@ -523,6 +542,8 @@ def session_command(ctx, args):
                 raise TelosError("use a game template without symlinks")
         shutil.copytree(exe.parent, work / "game")
         game = work / "game" / exe.name
+        if tree_digest(game.parent) != pin["game_tree"]:
+            raise TelosError("game template changed during staging")
         info["status"] = "running"
         save_manifest(work, info)
         argv = [str(binary), "--non-interactive" if args.non_interactive else "--input-editor",
@@ -577,6 +598,8 @@ def session_command(ctx, args):
         if args.capture:
             info["media_sha256"] = capture_hashes(work)
             info["capture_sha256"] = digest(work / "capture.mkv")
+        subprocess.run(["wineserver","-w"], env=env, cwd=work, check=True, timeout=90)
+        seal_observations(work, info)
         info["status"] = "finished"
         print(f"{work}: {summary['rows']} frame observations, {summary['returns']} rewinds")
         return 0

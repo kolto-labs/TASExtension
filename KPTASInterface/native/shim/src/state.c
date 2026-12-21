@@ -165,11 +165,16 @@ void state_stats_json(buf_t *b) {
     g_scrub_pages = 0;
 }
 
-void state_audit_json(buf_t *b) {
+void state_audit_json(buf_t *b, const char *expected) {
     kst_audit_result a;
     int ok = kst_audit(&a);
     u8 r[32];
     kst_root(r);
+    if (expected) {
+        static const char hex[] = "0123456789abcdef";
+        for (int i = 0; i < 32; ++i)
+            if (expected[2*i] != hex[r[i] >> 4] || expected[2*i+1] != hex[r[i] & 15]) ok = 0;
+    }
     b_str(b, "{\"ok\":"); b_str(b, ok ? "true" : "false");
     b_str(b, ",\"pages\":"); b_u64(b, a.pages);
     b_str(b, ",\"key_mismatch\":"); b_u64(b, a.key_mismatch);

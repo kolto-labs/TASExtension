@@ -18,7 +18,7 @@ int g_wire_ok;
 static SOCKET g_sock = INVALID_SOCKET;
 static char *g_rbuf;
 static u32 g_rn;
-#define RBUF (2u << 20)
+#define RBUF ((1u << 20) + 2u)
 static char *g_out;
 #define OBUF (4u << 20)
 static char *g_jent;
@@ -115,7 +115,7 @@ static int recv_line(char **line, u32 *consumed, u32 timeout_ms) {
                 return 1;
             }
         }
-        if (g_rn >= RBUF - 1) { g_rn = 0; slog("wire: line too long, dropped"); }
+        if (g_rn >= RBUF - 1) return -1;
         fd_set fs;
         FD_ZERO(&fs);
         FD_SET(g_sock, &fs);
@@ -614,8 +614,22 @@ static void handle(char *line, u32 len, int phase) {
         return;
     }
     if (k_streq(verb, "verify") || k_streq(verb, "stats")) {
+        const char *expected = NULL;
+        if (k_streq(verb,"verify")) {
+            if (!g_capture_on || !g_root_valid || phase != 1) {
+                reply_err(id,"state","no captured state"); return;
+            }
+            if (!k_streq(jstr(jget(args,"level"),"full_root"),"full_root")) {
+                reply_err(id,"unsupported","only full_root is available"); return;
+            }
+            expected = jstr(jget(args,"expect_root"),NULL);
+            if (expected && strlen(expected) != 64) {
+                reply_err(id,"bad_args","expected 32-byte root"); return;
+            }
+            g_verbclass_tick |= VC_CAPTURE;
+        }
         reply_begin(&b, id);
-        state_audit_json(&b);
+        state_audit_json(&b, expected);
         reply_end(&b);
         return;
     }
@@ -624,7 +638,7 @@ static void handle(char *line, u32 len, int phase) {
     if (k_streq(verb, "mem.write")) { do_memwrite(id, args); return; }
     if (k_streq(verb, "semantic.read")) {
         buf_t j;
-        u8 d[16];
+        u8 d[32];
         b_init(&j, g_jent, JBUF);
         journal_tick(&j, d);
         b_term(&j);
@@ -637,6 +651,9 @@ static void handle(char *line, u32 len, int phase) {
         return;
     }
     if (k_streq(verb, "gate")) {
+        if (jget(args,"on") && !jget(args,"on")->num) {
+            reply_err(id,"unsupported","gate release requires step"); return;
+        }
         reply_begin(&b, id);
         b_str(&b, "{\"held\":");
         b_str(&b, phase == 1 ? "true" : "false");

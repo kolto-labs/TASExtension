@@ -263,7 +263,10 @@ def judge(b: Bundle, cfg: Mapping[str, Any], log: Callable[[str], None] | None =
                   and not (t + 1 in recorded and recorded[t + 1].verbclass & VerbClass.WAIT)} | {last}
     else:
         points = set(recorded)
-    roots = have.key() == key and bool(b.env.mask_registry)
+    # A filename or arbitrary registry string cannot qualify a comparison mask.
+    if cfg["verify"]["cross_launch"] == "sim_root":
+        raise TelosError("cross-launch masks require separate qualification")
+    roots = False
     stop = cfg["verify"]["stop_on_desync"]
     fresh: dict[int, TickRecord] = {}
     first: list[Any] = []
@@ -326,7 +329,10 @@ def judge(b: Bundle, cfg: Mapping[str, Any], log: Callable[[str], None] | None =
             log(line)
     backend = cfg["run"]["backend"]
     tail = fresh.get(max(fresh)) if fresh else None
-    ok = not first
+    ok = not first and have.key() == key and points <= fresh.keys()
+    if backend == "shim" and (sup.caps is None or sup.caps.tier_ceiling < Tier.TAS):
+        ok = False
+        log("unqualified shim, judge cannot issue a passing receipt")
     r = Receipt(
         kind="judge", result=("best_effort" if backend in ("handsoff", "phasor") else "pass") if ok else "fail",
         from_tick=min(recorded), to_tick=last, mode=SeekMode.REPLAY,

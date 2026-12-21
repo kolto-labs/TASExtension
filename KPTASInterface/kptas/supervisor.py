@@ -559,6 +559,8 @@ class Supervisor:
         try:
             recs = list(self.backend.records())
         except BackendError:
+            if self.name in ("shim","simgame"):
+                raise
             return []
         if self.offset:
             recs = [dataclasses.replace(r, tick=r.tick + self.offset) for r in recs]

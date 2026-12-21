@@ -273,7 +273,7 @@ int state_init_early(void);
 void state_capture(u64 tick, const char *journal, u32 jlen);
 int state_restore(u64 tick, const u8 root[32], const char *winpath, buf_t *out);
 void state_stats_json(buf_t *b);
-void state_audit_json(buf_t *b);
+void state_audit_json(buf_t *b, const char *expected);
 extern int g_capture_on;
 extern u32 g_sweep_every;
 extern u8 g_root[32];
