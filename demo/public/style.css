@@ -382,3 +382,11 @@ dialog::backdrop { background: rgba(5, 7, 10, 0.7); }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
+
+#live-panel {width:min(680px,96vw);background:#0b141c;color:#d8e4ed;border:1px solid #395260;border-radius:12px;padding:22px}
+#live-panel::backdrop {background:#03090ed9}
+#live-panel .live-row {display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}
+#live-panel strong {margin-right:auto}
+#live-panel input {width:96px}
+#live-panel pre {background:#050a10;padding:14px;line-height:1.55;overflow:auto}
+#live-panel output {color:#70e8cb}

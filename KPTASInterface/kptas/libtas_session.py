@@ -141,7 +141,7 @@ def settings(work, exe, hz):
     (folder / (exe.name + ".ini")).write_text(
         "[General]\nautosave=false\n[shared]\nopengl_soft=true\nvirtual_steam=false\n"
         "mouse_support=true\nprevent_savefiles=true\nnb_controllers=0\nframerate_den=1\n"
-        f"framerate_num={hz}\nvideo_codec=2\naudio_codec=2\nosd=true\nosd_encode=false\n",
+        f"framerate_num={hz}\nvideo_codec=2\naudio_codec=2\nosd=true\nosd_encode=true\n",
         encoding="ascii")
 
 
@@ -237,7 +237,7 @@ callback.onFrame(function()
 end)
 callback.onPaint(function()
     local mode = movie.status() == 1 and "REC" or "PLAY"
-    gui.text(12, 16, string.format("TAS  %s  F%d  rewind %d  slot %d", mode, movie.currentFrame(), visits, slot))
+    gui.text(12, 16, string.format("TAS UNVERIFIED  %s  F%d  rewind %d  slot %d", mode, movie.currentFrame(), visits, slot))
     gui.text(12, 36, lastInput)
 end)
 """
@@ -412,6 +412,9 @@ def session_command(ctx, args):
         return compare_runs(args.left, args.right)
     source = args.source
     recording = source is None
+    live = args.live
+    if live and (recording or args.non_interactive or args.start or args.rewind or args.retime or args.pause_at is not None):
+        raise TelosError("--live needs a playback source without other positioning options")
     if recording and (args.non_interactive or args.start):
         raise TelosError("a new recording needs an interactive session without a parent")
     score = None
@@ -472,7 +475,7 @@ def session_command(ctx, args):
                 blank = False
             if count < 2 or not blank:
                 raise TelosError("libTAS reserves frame 0 for startup. Begin with '1 .' before playable inputs")
-            if args.rewind and (b"|FR" in files["inputs"] or
+            if (args.rewind or live) and (b"|FR" in files["inputs"] or
                                 movie_settings(files)["General"].get("auto_restart", "false") == "true"):
                 raise TelosError("use a single process movie for automated rewind")
             info["source_sha256"] = digest(movie)
@@ -488,7 +491,16 @@ def session_command(ctx, args):
         if args.rewind:
             info["rewind"] = dict(zip(("at", "to", "slot"), args.rewind))
         script = work / "session.lua"
-        script.write_text(session_script(work, args, count, plan), encoding="ascii")
+        extra = ""
+        if live:
+            from .libtas_live import Editor, controller_script
+            interval = args.checkpoint_every if args.checkpoint_every is not None else 120
+            if interval < 1:
+                raise TelosError("checkpoint interval must be positive")
+            args.checkpoint_every = None
+            extra = controller_script(work, interval, count)
+            info["live"] = True
+        script.write_text(extra + session_script(work, args, count, plan), encoding="ascii")
         env = runtime_env(ctx, cfg, wine, work)
         settings(work, exe, base)
         pin = {"exe": digest(exe), "wine": digest(wine), "libtas": digest(binary),
@@ -520,7 +532,15 @@ def session_command(ctx, args):
                 argv.extend([CLOCK_ARGS[key], str(value)])
         if args.capture:
             argv.extend(["--dump", str(work / "capture.mkv")])
-        result = subprocess.run([*argv, str(game)], env=env, cwd=game.parent)
+        argv.append(str(game))
+        if live:
+            editor = Editor(work, pin)
+            print(f"Connect Stasis to {editor.control} and start playback in libTAS", flush=True)
+            result = editor.run(argv, env, game.parent)
+            info["selected_branch"] = editor.head
+            info["history_sha256"] = digest(editor.branches / "history.json")
+        else:
+            result = subprocess.run(argv, env=env, cwd=game.parent)
         info["exit_code"] = result.returncode
         if result.returncode:
             raise TelosError(f"libTAS exited with status {result.returncode}")

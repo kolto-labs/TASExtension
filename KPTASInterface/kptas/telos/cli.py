@@ -215,7 +215,7 @@ def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
         a.out = Path(a.out) if a.out else fresh_path(folder / (a.source.stem + ".tas"))
         return session_command(ctx, a)
     if (a.exe or a.libtas != os.environ.get("LIBTAS_BIN", "libTAS") or a.non_interactive
-            or a.capture or a.rewind or a.retime or a.checkpoint_every is not None or a.pause_at is not None):
+            or a.live or a.capture or a.rewind or a.retime or a.checkpoint_every is not None or a.pause_at is not None):
         raise TelosError("movie session options require --backend libtas")
     score = ctx.compile(a.score)
     if a.start:
@@ -636,6 +636,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--exe", type=Path, help="game exe (defaults to game.dir and game.exe)")
         sp.add_argument("--libtas", default=os.environ.get("LIBTAS_BIN", "libTAS"))
         sp.add_argument("--non-interactive", action="store_true")
+        sp.add_argument("--live", action="store_true", help="edit a movie through the Stasis control directory")
         sp.add_argument("--capture", action="store_true", help="encode and hash audio/video")
         sp.add_argument("--rewind", type=int, nargs=3, metavar=("AT", "TO", "SLOT"))
         sp.add_argument("--retime", nargs=3, metavar=("KEY", "OLD", "NEW"),
