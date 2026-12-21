@@ -3,40 +3,47 @@
 // @repeat/@end, @alias with $name keys, and m@x,y mouse positions.
 // Errors are collected per line so the editor can show them.
 
+import { KEYSYMS } from './keysyms.js';
 import { BIT, EVENTS, KEYS } from './sim.js';
 
 const LABEL = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const ANAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const INT = /^[0-9]+$/;
-const MOUSE = /^m@([0-9]{1,4}),([0-9]{1,4})$/;
+const MOUSE = /^m([@d])(-?\d{1,9}),(-?\d{1,9})$/;
 const MAX_INS = 50000;
 
 export const HZ_MIN = 10, HZ_MAX = 240;
 
 // Keys the roll shows but the stand-in scene does not read. They reach the
 // score and the roll, never the sim: only `bits` is passed to step().
-export const XKEYS = ['q', 'e', 'space', 'tab', 'esc', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'enter', 'f4', 'f5'];
-export const XBIT = Object.fromEntries(XKEYS.map((k, i) => [k, 1 << i]));
-export const KEY_ORDER = ['w', 'a', 's', 'd', ...XKEYS];
-export const BUTTONS = ['lmb', 'rmb'];
-const SYN = { escape: 'esc', return: 'enter' };
+const common = ['w', 'a', 's', 'd', 'q', 'e', 'space', 'tab', 'esc', ...'123456789', 'enter', 'f4', 'f5'];
+export const KEY_ORDER = [...common, ...Object.keys(KEYSYMS).filter(k => !common.includes(k))];
+export const BUTTONS = ['lmb', 'mmb', 'rmb'];
+const SYN = { escape: 'esc', return: 'enter', shift: 'lshift', ctrl: 'lctrl', alt: 'lalt' };
 
-export const isKey = (k) => k in BIT || k in XBIT;
-export const heldIn = (inp, k) => (k in BIT ? (inp.bits & BIT[k]) !== 0 : (inp.xbits & XBIT[k]) !== 0);
+export const isKey = k => Object.hasOwn(KEYSYMS, k) || BUTTONS.includes(k);
+export const heldIn = (inp, k) => Object.hasOwn(BIT, k) ? (inp.bits & BIT[k]) !== 0 : !!inp.extra?.includes(k);
 
 export function setKey(inp, k, on) {
-  const out = { bits: inp.bits, xbits: inp.xbits, mouse: inp.mouse, al: inp.al };
-  if (k in BIT) out.bits = on ? out.bits | BIT[k] : out.bits & ~BIT[k];
-  else out.xbits = on ? out.xbits | XBIT[k] : out.xbits & ~XBIT[k];
+  const out = { ...inp };
+  if (Object.hasOwn(BIT, k)) out.bits = on ? out.bits | BIT[k] : out.bits & ~BIT[k];
+  else {
+    const extra = new Set(inp.extra);
+    if (on) extra.add(k);
+    else extra.delete(k);
+    out.extra = [...extra].sort();
+  }
   if (!on && out.al && out.al[k]) { out.al = { ...out.al }; delete out.al[k]; }
   return out;
 }
 
-export const EMPTY = Object.freeze({ bits: 0, xbits: 0, mouse: null, al: null });
-export const inputOf = (it) => ({ bits: it.bits, xbits: it.xbits || 0, mouse: it.mouse || null, al: it.al || null });
+export const EMPTY = Object.freeze({ bits: 0, extra: Object.freeze([]), mouse: null, relative: false, wheel: 0, al: null });
+export const inputOf = it => ({ bits: it.bits, extra: it.extra || [], mouse: it.mouse || null,
+  relative: !!it.relative, wheel: it.wheel || 0, al: it.al || null });
 
 export function sameInput(a, b) {
-  if (a.bits !== b.bits || (a.xbits || 0) !== (b.xbits || 0)) return false;
+  if (a.bits !== b.bits || (a.extra || []).join(' ') !== (b.extra || []).join(' ') ||
+      !!a.relative !== !!b.relative || (a.wheel || 0) !== (b.wheel || 0)) return false;
   const ma = a.mouse, mb = b.mouse;
   if (!ma || !mb) return !ma && !mb;
   return ma[0] === mb[0] && ma[1] === mb[1];
@@ -47,7 +54,8 @@ export function inputTokens(inp) {
   const toks = [], als = [];
   const push = (k) => { const a = inp.al && inp.al[k]; if (a) als.push('$' + a); else toks.push(k); };
   for (const k of KEY_ORDER) if (heldIn(inp, k)) push(k);
-  if (inp.mouse) toks.push(`m@${inp.mouse[0]},${inp.mouse[1]}`);
+  if (inp.mouse) toks.push(`m${inp.relative ? 'd' : '@'}${inp.mouse[0]},${inp.mouse[1]}`);
+  if (inp.wheel) toks.push('wh' + (inp.wheel > 0 ? '+' : '') + inp.wheel);
   for (const k of BUTTONS) if (heldIn(inp, k)) push(k);
   const all = toks.concat(als);
   return all.length ? all.join(' ') : '.';
@@ -70,7 +78,7 @@ function intOpt(tok, key, min, max, errs, line) {
 export function parseScore(text) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const errors = [];
-  const header = {};
+  const header = Object.create(null);
   let hz0 = 60;
   const root = [];
   const stack = [{ body: root, line: 0, n: 1 }];
@@ -107,14 +115,24 @@ export function parseScore(text) {
       if (count < 1 || count > 100000) { errors.push({ line: ln, msg: 'tick count must be 1 to 100000' }); continue; }
       const keys = toks.slice(1);
       if (!keys.length) { errors.push({ line: ln, msg: "a note needs keys, or '.' for no input" }); continue; }
-      let bits = 0, xbits = 0, mouse = null, al = null, bad = false;
+      const extra = [];
+      let bits = 0, relative = false, wheel = 0, mouse = null, al = null, bad = false;
       if (!(keys.length === 1 && keys[0] === '.')) {
-        for (const tok of keys) {
+        for (const tok of keys.flatMap(k => k === '!altf4' && count === 1 ? ['lalt', 'f4'] : k.startsWith('wh+') ? [k] : k.split('+'))) {
           if (tok === '.') { errors.push({ line: ln, msg: "'.' means no input, so it stands alone" }); bad = true; break; }
           const mm = MOUSE.exec(tok);
           if (mm) {
             if (mouse) { errors.push({ line: ln, msg: 'a note holds one mouse position' }); bad = true; break; }
-            mouse = [+mm[1], +mm[2]];
+            relative = mm[1] === 'd';
+            mouse = [+mm[2], +mm[3]];
+            if (!relative && mouse.some(n => n < 0)) { errors.push({ line: ln, msg: 'Use md for signed mouse deltas.' }); bad = true; break; }
+            continue;
+          }
+          if (/^wh[+-]\d{1,9}$/.test(tok)) {
+            if (wheel || count !== 1 || !Number(tok.slice(2))) {
+              errors.push({ line: ln, msg: 'Place one wheel impulse on a one-frame note.' }); bad = true; break;
+            }
+            wheel = Number(tok.slice(2));
             continue;
           }
           let k = tok, alias = '';
@@ -124,20 +142,20 @@ export function parseScore(text) {
             k = aliases[alias];
           } else k = SYN[tok] || tok;
           if (!isKey(k)) {
-            errors.push({ line: ln, msg: `unknown key '${tok}'. The scene reads ${KEYS.join(' ')}. The roll also takes ${XKEYS.join(' ')} and m@x,y` });
+            errors.push({ line: ln, msg: `unknown key '${tok}'. The scene reads ${KEYS.join(' ')}. Use a score key, mouse button, m@x,y, mdX,Y or wh+N` });
             bad = true; break;
           }
           if (k in BIT) {
             if (bits & BIT[k]) { errors.push({ line: ln, msg: `key '${k}' is listed twice` }); bad = true; break; }
             bits |= BIT[k];
           } else {
-            if (xbits & XBIT[k]) { errors.push({ line: ln, msg: `key '${k}' is listed twice` }); bad = true; break; }
-            xbits |= XBIT[k];
+            if (extra.includes(k)) { errors.push({ line: ln, msg: `key '${k}' is listed twice` }); bad = true; break; }
+            extra.push(k);
           }
           if (alias) { al = al || {}; al[k] = alias; }
         }
       }
-      if (!bad) body.push({ op: 'note', count, bits, xbits, mouse, al, line: ln, rep: inRep, rl });
+      if (!bad) body.push({ op: 'note', count, bits, extra: extra.sort(), mouse, relative, wheel, al, line: ln, rep: inRep, rl });
       continue;
     }
     if (head === '@sync') {
@@ -166,7 +184,7 @@ export function parseScore(text) {
         if (!(v.slice(1) in aliases)) { errors.push({ line: ln, msg: `undefined alias '${v}'` }); continue; }
         v = aliases[v.slice(1)];
       } else v = SYN[v] || v;
-      if (!isKey(v)) { errors.push({ line: ln, msg: `this prototype has no column for '${m[2]}'. Use one of ${KEYS.join(' ')} ${XKEYS.join(' ')}` }); continue; }
+      if (!isKey(v)) { errors.push({ line: ln, msg: `this prototype has no column for '${m[2]}'. Use one of ${KEYS.join(' ')} ${KEY_ORDER.join(' ')}` }); continue; }
       if (aliases[m[1]] && aliases[m[1]] !== v) { errors.push({ line: ln, msg: `alias $${m[1]} is already ${aliases[m[1]]} and cannot become ${v}` }); continue; }
       aliases[m[1]] = v;
       continue;
@@ -209,18 +227,23 @@ export function parseScore(text) {
 
   const ins = [];
   const markAt = [];
-  let tooBig = false;
+  let tooBig = false, frames = 0, iterations = 0;
   const flat = (list, isRoot) => {
-    for (let k = 0; k < list.length; k++) {
+    if (++iterations > MAX_INS) { tooBig = true; return; }
+    for (let k = 0; k < list.length && !tooBig; k++) {
       if (isRoot) markAt[k] = ins.length;
       const it = list[k];
       if (it.op === 'repeat') { for (let r = 0; r < it.n && !tooBig; r++) flat(it.body, false); }
       else if (ins.length >= MAX_INS) tooBig = true;
-      else ins.push(it);
+      else {
+        if (it.op === 'note') frames += it.count;
+        ins.push(it);
+      }
     }
     if (isRoot) markAt[list.length] = ins.length;
   };
   flat(root, true);
+  if (frames > 30000) errors.push({ line: 1, msg: 'The roll supports up to 30,000 input frames. Use the CLI for longer movies.' });
   if (tooBig) errors.push({ line: 1, msg: `the score expands past ${MAX_INS} steps` });
   const prog = {
     hz0, ins, header, aliases, repeats: repeats.filter((r) => r.depth === 1),

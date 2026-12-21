@@ -3,7 +3,7 @@
 // reports paints, seeks and menu requests to the page through hooks.
 
 import { BIT } from './sim.js';
-import { heldIn } from './score.js';
+import { heldIn, KEY_ORDER } from './score.js';
 import { rowInput } from './edit.js';
 import { flagsOf, F, REASONS, reasonOf } from './telos.js';
 
@@ -47,9 +47,14 @@ function makeCols() {
   add('f4', 26, 'key');
   add('f5', 26, 'key');
   add('lmb', 30, 'key', 'lmb', 6);
+  add('mmb', 30, 'key', 'mmb');
   add('rmb', 30, 'key', 'rmb');
   add('mx', 52, 'mouse', 'mouse x', 6);
   add('my', 52, 'mouse', 'mouse y');
+  add('wheel', 48, 'mouse', 'wheel');
+  for (const key of KEY_ORDER) {
+    if (!cols.some(c => c.id === key)) add(key, Math.max(24, 8 * key.length + 8), 'key');
+  }
   for (const c of cols) {
     c.wired = c.id in BIT;
     c.bind = K1[c.id] || '';
@@ -271,6 +276,11 @@ export class Roll {
     else if (k === '[' || k === ']') {
       ev.preventDefault();
       s.c = Math.min(Math.max(FIRST_INPUT, s.c + (k === '[' ? -1 : 1)), LAST_INPUT);
+      const col = COLS[s.c];
+      if (col.x < this.scroll.scrollLeft) this.scroll.scrollLeft = col.x;
+      else if (col.x + col.w > this.scroll.scrollLeft + this.scroll.clientWidth) {
+        this.scroll.scrollLeft = col.x + col.w - this.scroll.clientWidth;
+      }
       this.dirty = true;
       if (h.onSelect) h.onSelect();
     } else if (k === 'Home') { ev.preventDefault(); this.select(0, 0); }
@@ -387,10 +397,16 @@ export class Roll {
           const col = COLS[i];
           const x = col.x;
           if (col.kind === 'mouse') {
-            if (inp.mouse) {
+            if (col.id === 'wheel') {
+              if (inp.wheel) {
+                c.fillStyle = P.ink;
+                c.textAlign = 'right';
+                c.fillText(String(inp.wheel), x + col.w - 4, y + ROW / 2 + 1);
+              }
+            } else if (inp.mouse) {
               c.fillStyle = P.ink;
               c.textAlign = 'right';
-              c.fillText(String(inp.mouse[col.id === 'mx' ? 0 : 1]), x + col.w - 4, y + ROW / 2 + 1);
+              c.fillText((inp.relative ? 'Δ' : '') + String(inp.mouse[col.id === 'mx' ? 0 : 1]), x + col.w - 4, y + ROW / 2 + 1);
             }
             continue;
           }
@@ -450,6 +466,7 @@ export class Roll {
       const inp = rowInput(d.prog, row);
       if (row.kind === 'wait') parts.push('@sync wait row, edit it in the score text');
       else if (col.kind === 'key') parts.push(`${col.id} ${heldIn(inp, col.id) ? 'held' : 'not held'}${col.wired ? '' : ', inert here'}`);
+      else if (col.id === 'wheel') parts.push('wheel ' + (inp.wheel || 0));
       else parts.push(`${col.label} ${inp.mouse ? inp.mouse[col.id === 'mx' ? 0 : 1] : 'not set'}`);
     }
     if (d.marks.has(t)) parts.push('mark ' + d.marks.get(t).join(', '));

@@ -14,7 +14,7 @@ import { buildRows, rowMarks, rowSegments, rowInput, editTicks, unrollRepeats, i
 import { Roll, COLS, FIRST_INPUT, stateText } from './roll.js';
 import { drawScene, drawTimeline, fmtVt, thumbnail, TIER_COLOR } from './render.js';
 import { compileWatch, readWatch, fmtWatch, sparkline, hexView } from './memory.js';
-import { movieOf, scoreFromMovie } from './libtas.js';
+import { movieOf, scoreFromMovie, readReview, capturePrefix } from './libtas.js';
 import { Footage } from './footage.js';
 
 const $ = (id) => document.getElementById(id);
@@ -139,6 +139,9 @@ function branchAt(T, name) {
     name: uniqueName(name || `${b.name.split('@')[0]}@${T}`), score: b.score, prog: b.prog, cfg: b.cfg,
     parent: b, forkTick: T, recs: b.recs.slice(0, T + 1).map((r) => ({ ...r })), tier: b.tier,
   });
+  child.capture = b.capture;
+  child.captureTicks = b.captureTicks;
+  child.nativeSettings = b.nativeSettings;
   child.hist = newHist(`Branch from ${b.name} at tick ${T}`, b.score);
   child.t = T;
   child.thumb = thumbOf(child, T);
@@ -208,6 +211,7 @@ function applyText(text, { fromEditor = false, quiet = false } = {}) {
   }
   showErrors([]);
   if (!fromEditor) setEditorText(text);
+  if (b.capture) b.captureTicks = capturePrefix(b.capture.original, b.prog);
   if (res.fork === Infinity || res.fork > oldHead) {
     if (!quiet) say(el.scoreStatus, res.fork === Infinity ? 'Parsed. No input changed.' : 'Parsed. The change is past the recorded ticks.', 'ok');
   } else if (res.fork <= app.t) {
@@ -298,14 +302,40 @@ function paint(t0, t1, cols, value) {
   return rollEdit(label, (text, prog, model) => editTicks(text, prog, model, changes));
 }
 
+async function moveInput(key, first, last) {
+  pause();
+  flushEdit();
+  const raw = await ask('Move ' + key + ' to the tick starting at', String(Math.max(1, first - 1)), [], 'Move');
+  if (raw === null) return;
+  const dest = Number(raw), changes = new Map();
+  if (!Number.isInteger(dest) || dest < 1 || dest + last - first >= app.model.end || dest === first) {
+    say(el.scoreStatus, 'Choose another tick within the score.', 'warn');
+    return;
+  }
+  for (let t = first; t <= last; t++) {
+    const target = dest + t - first;
+    if (app.model.rows[t]?.kind !== 'note' || app.model.rows[target]?.kind !== 'note' ||
+        !inputAt(t)[key] || ((target < first || target > last) && inputAt(target)[key])) {
+      say(el.scoreStatus, 'Select a held range and a free destination on note rows.', 'warn');
+      return;
+    }
+    changes.set(t, inp => setKey(inp, key, false));
+  }
+  for (let i = 0; i <= last - first; i++) changes.set(dest + i, inp => setKey(inp, key, true));
+  if (await rollEdit('Move ' + key + ' to tick ' + dest, (text, prog, model) => editTicks(text, prog, model, changes))) {
+    roll.select(dest, dest + last - first);
+  }
+}
+
 function clearSelection(all = false) {
   const [a, b] = roll.selRange();
   const col = COLS[roll.sel.c];
   const changes = new Map();
   for (let t = a; t <= b; t++) {
     changes.set(t, (inp) => {
-      if (all) return { bits: 0, xbits: 0, mouse: null, al: null };
-      if (col.kind === 'mouse') return { ...inp, mouse: null };
+      if (all) return { bits: 0, extra: [], mouse: null, relative: false, wheel: 0, al: null };
+      if (col.id === 'wheel') return { ...inp, wheel: 0 };
+      if (col.kind === 'mouse') return { ...inp, mouse: null, relative: false };
       return setKey(inp, col.id, false);
     });
   }
@@ -318,16 +348,25 @@ async function editMouse(t) {
   const inp = rowInput(app.b.prog, row);
   const [a, b] = roll.selRange();
   const t0 = t >= a && t <= b ? a : t, t1 = t >= a && t <= b ? b : t;
-  const v = await ask(`Set the mouse position for ${range(t0, t1)} as x,y. Leave it empty to clear it. The stand-in does not read the mouse yet.`, inp.mouse ? inp.mouse.join(',') : '', [], 'Set position');
+  if (COLS[roll.sel.c]?.id === 'wheel') {
+    const raw = await ask('Wheel notches on each selected frame. Use negative numbers for down and zero to clear.', String(inp.wheel || 0), [], 'Set wheel');
+    if (raw === null) return;
+    if (!/^[+-]?\d{1,9}$/.test(raw.trim())) { say(el.scoreStatus, 'Use a signed whole number.', 'warn'); return; }
+    const changes = new Map();
+    for (let i = t0; i <= t1; i++) changes.set(i, value => ({ ...value, wheel: Number(raw) }));
+    return rollEdit('Wheel on ' + range(t0, t1), (text, prog, model) => editTicks(text, prog, model, changes));
+  }
+  const v = await ask(`Set the mouse position for ${range(t0, t1)} as x,y or type mdX,Y for relative movement. Leave empty to clear.`, inp.mouse ? (inp.relative ? 'md' : '') + inp.mouse.join(',') : '', [], 'Set position');
   if (v === null) return;
-  let mouse = null;
+  let mouse = null, relative = false;
   if (v.trim()) {
-    const m = /^\s*(\d{1,4})\s*,\s*(\d{1,4})\s*$/.exec(v);
-    if (!m) { say(el.scoreStatus, 'Type the position as two whole numbers, for example 412,188.', 'warn'); return; }
+    relative = v.trim().startsWith('md');
+    const m = /^\s*(-?\d{1,9})\s*,\s*(-?\d{1,9})\s*$/.exec(v.trim().replace(/^md/, ''));
+    if (!m || (!relative && (+m[1] < 0 || +m[2] < 0))) { say(el.scoreStatus, 'Type the position as two whole numbers, for example 412,188.', 'warn'); return; }
     mouse = [+m[1], +m[2]];
   }
   const changes = new Map();
-  for (let k = t0; k <= t1; k++) changes.set(k, (inp2) => ({ ...inp2, mouse }));
+  for (let k = t0; k <= t1; k++) changes.set(k, (inp2) => ({ ...inp2, mouse, relative }));
   rollEdit(`${mouse ? 'Set' : 'Clear'} mouse on ${range(t0, t1)}`, (text, prog, model) => editTicks(text, prog, model, changes));
 }
 
@@ -886,17 +925,29 @@ function exportHoloFile() {
 }
 async function importFile(file) {
   if (!file) return;
-  if (file.size > 20 * 1024 * 1024) { print('That file is over 20 MB. Import a score or a holorecord from this page.', 'warn'); return; }
-  if (/\.ltm$/i.test(file.name)) {
+  const isReview = /\.tasview$/i.test(file.name);
+  if (!isReview && file.size > 20 * 1024 * 1024) { print('That file is over 20 MB. Import a score or a holorecord from this page.', 'warn'); return; }
+  if (isReview || /\.ltm$/i.test(file.name)) {
     try {
-      const text = await scoreFromMovie(file);
+      const review = isReview ? await readReview(file) : null;
+      const meta = {};
+      const text = await scoreFromMovie(review?.movie || file, meta);
       const parsedMovie = parseScore(text);
       if (parsedMovie.errors.length) throw Error(parsedMovie.errors[0].msg);
       flushEdit();
       if (app.errLines.size) throw Error('Fix the current score before importing.');
-      branchAt(0, 'movie');
+      if (review && review.us.length !== capturePrefix(parsedMovie.prog, parsedMovie.prog)) throw Error('Movie and capture lengths differ.');
+      const branch = branchAt(0, 'movie');
+      branch.nativeSettings = meta.nativeSettings;
+      branch.capture = review && { ...review, original: parsedMovie.prog };
+      branch.captureTicks = review?.us.length || 0;
       setScore(text, 'Import libTAS inputs');
-      say(el.scoreStatus, 'Imported inputs as a new branch. Stand-in preview only.', 'ok');
+      if (review) {
+        extend(branch, review.us.length, simCtx);
+        rebuild();
+        dirty('view', 'roll');
+      }
+      say(el.scoreStatus, review ? 'Local capture loaded. Watches and state hashes still describe the stand-in.' : 'Imported inputs as a new branch. Stand-in preview only.', 'ok');
     } catch (error) {
       say(el.scoreStatus, error.message, 'warn');
       print(error.message, 'warn');
@@ -983,6 +1034,7 @@ function openMenu(x, y) {
   add(`Insert ${n === 1 ? '1 empty tick' : n + ' empty ticks'} here`, () => rollEdit(`Insert ${n} ticks at ${a}`, (t, p, m) => insertTicks(t, p, m, a, n)));
   add(`Delete ${range(a, b)}`, () => rollEdit(`Delete ${range(a, b)}`, (t, p, m) => deleteTicks(t, p, m, a, b)));
   add(`Split the note at tick ${a}`, () => rollEdit(`Split at tick ${a}`, (t, p, m) => splitAt(t, p, m, a)));
+  if (col.kind === 'key' && inputAt(a)[col.id]) add(`Move ${col.label} to another tick…`, () => moveInput(col.id, a, b));
   add(`Clear ${col.label} on ${range(a, b)}`, () => clearSelection(false));
   add(`Clear all inputs on ${range(a, b)}`, () => clearSelection(true));
   add(`Add a mark at tick ${a}`, () => markAt(a));
@@ -1042,6 +1094,8 @@ function inputAt(t) {
   const inp = rowInput(app.b.prog, row);
   const o = {};
   for (const k of [...KEY_ORDER, ...BUTTONS]) o[k] = heldIn(inp, k);
+  o.wheel = inp.wheel || 0;
+  o.relative = !!inp.relative;
   o.mx = inp.mouse ? inp.mouse[0] : null;
   o.my = inp.mouse ? inp.mouse[1] : null;
   return o;
@@ -1312,11 +1366,43 @@ function fitCanvas(canvas, c, w, h) {
   c.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
 }
 
+const preview = $('native-preview');
+let previewSource = null, previewURL = '', previewTime = 0;
+function syncVideo() {
+  if (preview.readyState && !preview.seeking && Math.abs(preview.currentTime - Math.min(previewTime, preview.duration)) > 0.001) {
+    preview.currentTime = Math.min(previewTime, preview.duration);
+  }
+}
+preview.addEventListener('loadedmetadata', syncVideo);
+preview.addEventListener('seeked', syncVideo);
+preview.addEventListener('error', () => say(el.stageStatus, 'Cannot decode the local capture. H.264 support is required.', 'warn'));
+
+function drawCapture(branch, tick) {
+  const capture = branch.capture;
+  if (previewSource !== capture) {
+    if (previewURL) URL.revokeObjectURL(previewURL);
+    previewSource = capture;
+    previewURL = capture ? URL.createObjectURL(capture.video) : '';
+    if (capture) preview.src = previewURL;
+    else { preview.removeAttribute('src'); preview.load(); }
+  }
+  const stale = !!capture && (tick > branch.captureTicks || !branch.captureTicks);
+  el.view.hidden = !!capture;
+  preview.hidden = !capture || stale;
+  $('native-stale').hidden = !stale;
+  $('tab-scene').textContent = capture ? 'Local capture' : 'Stand-in scene';
+  if (!preview.hidden) {
+    previewTime = capture.us[Math.max(0, tick - 1)] / 1e6;
+    syncVideo();
+  }
+}
+
 function drawView() {
   app.dirty.view = false;
   const b = app.b;
-  fitCanvas(el.view, ctx, W, H);
-  app.wmBox = drawScene(ctx, app.g, { tier: app.tier, watermark: app.tier !== 'lab' || app.watermark, showPath: app.showPath, reduced: reducedMq.matches });
+  drawCapture(b, app.t);
+  if (!b.capture) fitCanvas(el.view, ctx, W, H);
+  app.wmBox = b.capture ? null : drawScene(ctx, app.g, { tier: app.tier, watermark: app.tier !== 'lab' || app.watermark, showPath: app.showPath, reduced: reducedMq.matches });
   const cw = el.tl.clientWidth || 600;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   if (el.tl.width !== Math.round(cw * dpr)) { el.tl.width = Math.round(cw * dpr); el.tl.height = Math.round(56 * dpr); }
@@ -1328,6 +1414,7 @@ function drawView() {
   el.tl.setAttribute('aria-valuenow', String(app.t));
   el.tl.setAttribute('aria-valuetext', `tick ${app.t} of ${head}`);
   el.readout.textContent = `tick ${app.t} of ${head} stored · ${fmtVt(app.g.vt)} · area ${app.g.area}${app.g.mode === 'load' ? ' loading' : ''}`;
+  if (b.capture) el.readout.textContent = `Roll tick ${app.t} · movie frame ${Math.max(0, app.t - 1)} · capture through tick ${b.captureTicks} · watches simulate the stand-in`;
   el.hTick.textContent = `tick ${app.t}`;
   el.hEp.textContent = `ep ${app.g.epoch}`;
   el.hHz.textContent = `${app.g.hz} Hz`;

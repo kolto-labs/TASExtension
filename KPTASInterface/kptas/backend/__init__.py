@@ -15,6 +15,8 @@ BACKENDS = ("pysim", "simgame", "shim", "handsoff", "phasor")
 def make_backend(cfg: Mapping[str, Any], **kwargs: Any) -> Backend:
     """Instantiate the backend named by a resolved config's run.backend (not attached yet)."""
     name = cfg.get("run", {}).get("backend", "pysim")
+    if name == "libtas":
+        raise BackendError("libTAS provides movie frames. Use telos run or telos libtas run for this backend")
     if name == "pysim":
         from .pysim import PySim
         return PySim(**kwargs)

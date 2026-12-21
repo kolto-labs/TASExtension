@@ -1,0 +1,568 @@
+"""Private Wine sessions. A libTAS frame is a presentation boundary, never a HOLO TICK."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from itertools import zip_longest
+from pathlib import Path
+
+from .libtas import (CLOCK_ARGS, KEYS, clock_values, export_movie, movie_data, movie_settings,
+                     move_key, read_frame, rewind_script)
+from .supervisor import TelosError
+
+FORMAT = "telos-libtas/1"
+
+
+def digest(path):
+    with path.open("rb") as src:
+        return hashlib.file_digest(src, "sha256").hexdigest()
+
+
+def tree_digest(folder):
+    """Include paths and link targets, without traversing Wine drive mappings."""
+    h = hashlib.sha256()
+    for root, dirs, files in os.walk(folder, onerror=_raise):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            p = Path(root) / name
+            if p.is_symlink():
+                value = "link:" + os.readlink(p)
+            elif p.is_file():
+                value = digest(p)
+            elif p.is_dir():
+                value = "directory"
+            else:
+                raise TelosError(f"unsupported filesystem entry in template: {p}")
+            h.update(os.fsencode(p.relative_to(folder)) + b"\0" + os.fsencode(value) + b"\0")
+    return h.hexdigest()
+
+
+def _raise(error):
+    raise error
+
+
+def tool(name):
+    found = shutil.which(os.path.expanduser(name))
+    if not found:
+        raise TelosError(f"cannot find {name} on PATH")
+    return Path(found).absolute()
+
+
+def game_path(ctx, cfg, exe=None):
+    if exe is not None:
+        return Path(exe).expanduser().resolve(strict=True)
+    game = cfg["game"]
+    if not game["dir"]:
+        raise TelosError("set game.dir in telos.toml or pass --exe")
+    folder = (ctx.base / Path(game["dir"]).expanduser()).resolve(strict=True)
+    name = game["exe"]
+    if cfg["run"]["game"] == "k2" and name.lower() == "swkotor.exe":
+        name = "swkotor2.exe"
+    matches = [p for p in folder.iterdir() if p.name.lower() == name.lower() and p.is_file()]
+    if len(matches) != 1:
+        raise TelosError(f"expected one {name} in {folder}")
+    return matches[0]
+
+
+def check_path(path):
+    # libTAS uses external tools to unpack movies and create encodes.
+    if any(c in str(path) for c in ('$', '`', '\n', '\r', ',')):
+        raise TelosError(f"use a plain path without shell expansions or commas: {path}")
+
+
+def runtime_env(ctx, cfg, wine, work=None):
+    env = os.environ.copy()
+    if wine.name != "wine":
+        raise TelosError("libTAS looks up wine by name. Configure game.wine with a path ending in /wine")
+    env["PATH"] = str(wine.parent) + os.pathsep + env.get("PATH", "")
+    env.update(TZ="UTC0", LC_ALL="C", LIBGL_ALWAYS_SOFTWARE="1", __GLX_VENDOR_LIBRARY_NAME="mesa",
+               LP_NUM_THREADS="1", WINEDLLOVERRIDES="dinput8=b;mscoree,mshtml=")
+    if cfg["game"]["display"] != "auto":
+        env["DISPLAY"] = cfg["game"]["display"]
+    for key in ("KPTAS_PORT", "KPTAS_SESSION", "KPTAS_CLOCK"):
+        env.pop(key, None)
+    prefix = cfg["game"]["wineprefix"]
+    if prefix:
+        env["WINEPREFIX"] = str((ctx.base / Path(prefix).expanduser()).resolve(strict=True))
+    if work:
+        # Preserve display authentication when Wine creates profile links in the private HOME.
+        env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
+        env.pop("WAYLAND_DISPLAY", None)
+        env.update(HOME=str(work / "home"), QT_QPA_PLATFORM="xcb", GDK_BACKEND="x11",
+                   WINEPREFIX=str(work / "prefix"), XDG_CONFIG_HOME=str(work / "config"),
+                   XDG_DATA_HOME=str(work / "data"), XDG_CACHE_HOME=str(work / "cache"))
+    return env
+
+
+def stage_prefix(template, work, wine, env):
+    for name in ("home", "data", "cache"):
+        (work / name).mkdir()
+    prefix = work / "prefix"
+    if template:
+        shutil.copytree(template, prefix, symlinks=True)
+        # Rebase absolute links pointing back at the template. Do not keep user profile
+        # links to the real Documents, Desktop or save directory.
+        for root, dirs, files in os.walk(prefix, onerror=_raise):
+            for name in dirs + files:
+                path = Path(root) / name
+                if not path.is_symlink():
+                    continue
+                original = template / path.relative_to(prefix)
+                target = original.resolve()
+                if target.is_relative_to(template):
+                    path.unlink()
+                    path.symlink_to(prefix / target.relative_to(template))
+                elif path.parent == prefix / "dosdevices" and name == "z:" and target == Path("/"):
+                    continue
+                elif path.is_relative_to(prefix / "drive_c" / "users") and (target.is_dir() or not target.exists()):
+                    path.unlink()
+                    path.mkdir()
+                else:
+                    raise TelosError(f"remove external drive or file mapping from the Wine template: {original}")
+    else:
+        subprocess.run([str(wine), "wineboot.exe", "--init"], env=env, cwd=work, check=True)
+    # Force Wine's X11 driver for GLX, including builds with Wayland enabled by default.
+    subprocess.run([str(wine), "reg.exe", "add", r"HKCU\Software\Wine\Drivers", "/v", "Graphics",
+                    "/t", "REG_SZ", "/d", "x11", "/f"], env=env, cwd=work, check=True)
+    subprocess.run(["wineserver", "-w"], env=env, cwd=work, check=True, timeout=90)
+
+
+def settings(work, exe, hz):
+    # QSettings groups and FFV1 / FLAC codec IDs from libTAS 1.4.8.
+    folder = work / "config" / "libTAS"
+    folder.mkdir(parents=True)
+    (folder / "libTAS.ini").write_text("[General]\nallow_downloads=0\n", encoding="ascii")
+    (folder / (exe.name + ".ini")).write_text(
+        "[General]\nautosave=false\n[shared]\nopengl_soft=true\nvirtual_steam=false\n"
+        "mouse_support=true\nprevent_savefiles=true\nnb_controllers=0\nframerate_den=1\n"
+        f"framerate_num={hz}\nvideo_codec=2\naudio_codec=2\nosd=true\nosd_encode=false\n",
+        encoding="ascii")
+
+
+def lua_path(path):
+    return "".join(f"\\{b:03}" for b in os.fsencode(path))
+
+
+def retime_plan(args, count):
+    if not args.retime:
+        return None
+    if not args.rewind or not args.non_interactive or not count:
+        raise TelosError("--retime needs --rewind and --non-interactive playback")
+    key, old, new = args.retime
+    if key not in KEYS or not old.isdecimal() or not new.isdecimal() or max(len(old), len(new)) > 8:
+        raise TelosError("--retime expects a keyboard key and two frame numbers")
+    old, new = int(old), int(new)
+    at, target, _ = args.rewind
+    if target + 1 >= min(old, new) or max(old, new) >= at or old == new:
+        raise TelosError("place both taps at least two frames after TO and before AT")
+    return key, old, new
+
+
+def session_script(work, args, count, plan):
+    """Only native libTAS owns checkpoints. Never cross a process restart with one."""
+    rewind = getattr(args, "rewind", None)
+    pause = getattr(args, "pause_at", None)
+    interval = getattr(args, "checkpoint_every", None)
+    if rewind and interval is not None:
+        raise TelosError("choose a specific rewind or rolling checkpoints")
+    if rewind and (not count or rewind[0] >= count):
+        raise TelosError("rewind needs a movie extending beyond AT")
+    if pause is not None and (pause < 1 or (count and pause >= count) or args.non_interactive):
+        raise TelosError("--pause-at needs an interactive frame inside the movie")
+    if interval is not None and (interval <= 0 or args.non_interactive):
+        raise TelosError("choose a positive checkpoint interval in interactive mode")
+    script = rewind_script(*rewind, work / "restored") if rewind else ""
+    log = lua_path(work / "frames.tsv")
+    correction = ""
+    if plan:
+        key, old, new = plan
+        # The frontend keeps local Lua variables when the game is restored. Submit
+        # changes only after the saved frame is observed again, before drawing the HUD.
+        correction = f"""
+    local n = movie.currentFrame()
+    if phase == 'done' and (n == {old} or n == {new}) then
+        local desired = n == {new} and 1 or 0
+        input.setKey({KEYS[key]}, desired)
+        if input.getKey({KEYS[key]}) == desired then
+            local f = assert(io.open("{lua_path(work / 'correction.tsv')}", "a"))
+            f:write(string.format("%d\\t%d\\n", n, desired))
+            f:close()
+        end
+    end"""
+    symbols = ",".join(f'{{{code},"{name}"}}' for name, code in KEYS.items())
+    script += f"""
+local journal = assert(io.open("{log}", "w"))
+journal:setvbuf("line")
+local every, pauseAt = {interval or 0}, {pause or -1}
+local previous, slot, visits = -1, 0, 0
+local keys, buttons = {{{symbols}}}, {{"lmb","mmb","rmb"}}
+local lastInput = ""
+callback.onInput(function(){correction}
+    local held = {{}}
+    for _, key in ipairs(keys) do
+        if input.getKey(key[1]) ~= 0 then table.insert(held, key[2]) end
+    end
+    for index, name in ipairs(buttons) do
+        if input.getMouseButtons(index-1) ~= 0 then table.insert(held, name) end
+    end
+    local x, y, mode = input.getMouseCoords()
+    if mode == 0 or x ~= 0 or y ~= 0 then
+        table.insert(held, string.format("%s%d,%d", mode == 0 and "m@" or "md", x, y))
+    end
+    lastInput = string.format("F%d  %s", movie.currentFrame(), table.concat(held, " "))
+end)
+callback.onFrame(function()
+    local n = movie.currentFrame()
+    -- The quit request can cause another boundary after the last input.
+    if n >= {count if args.non_interactive else 2**53} then return end
+    local sec, ns = movie.time()
+    journal:write(string.format("%d\\t%d\\t%d\\t%d\\t%d\\n",
+        n, sec, ns, movie.isDraw(), movie.status()))
+    if n < previous then visits = visits + 1; lastInput = "" end
+    if n == pauseAt then
+        pauseAt = -1
+        runtime.playPause()
+    end
+    if every > 0 and n > 0 and n % every == 0 and n > previous then
+        slot = slot % 10 + 1
+        runtime.saveState(slot)
+    end
+    previous = n
+end)
+callback.onPaint(function()
+    local mode = movie.status() == 1 and "REC" or "PLAY"
+    gui.text(12, 16, string.format("TAS  %s  F%d  rewind %d  slot %d", mode, movie.currentFrame(), visits, slot))
+    gui.text(12, 36, lastInput)
+end)
+"""
+    return script
+
+
+def save_manifest(work, info):
+    tmp = work / "run.json.tmp"
+    tmp.write_text(json.dumps(info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(work / "run.json")
+
+
+def read_manifest(work):
+    try:
+        info = json.loads((work / "run.json").read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise TelosError(f"invalid run manifest at {work}") from exc
+    if not isinstance(info, dict) or info.get("format") != FORMAT:
+        raise TelosError(f"{work} is not a {FORMAT} session")
+    return info
+
+
+def source_movie(path):
+    if path.is_dir():
+        info = read_manifest(path)
+        if info.get("status") != "finished":
+            raise TelosError("incomplete session. Supply its saved .ltm directly to recover inputs")
+        movie = path / "movie.ltm"
+        if digest(movie) != info.get("movie_sha256"):
+            raise TelosError("saved session movie changed. Supply the edited .ltm as a new branch")
+        return movie
+    return path
+
+
+def check_parent(spec, files, base, pin):
+    folder, sep, position = spec.rpartition("@")
+    if not sep or not position.isdecimal() or len(position) > 8:
+        raise TelosError("--from needs a session directory followed by @FRAME")
+    parent = Path(folder).resolve(strict=True)
+    if read_manifest(parent).get("pin") != pin:
+        raise TelosError("a branch needs the same game, tools, prefix and settings as its parent")
+    previous = source_movie(parent)
+    original, old_base, frames = movie_data(previous)
+    pos = int(position)
+    if base != old_base or pos > frames:
+        raise TelosError("branch point exceeds parent length or base frame rates differ")
+    a, b = movie_settings(original), movie_settings(files)
+    for key in (*CLOCK_ARGS, "auto_restart", "mouse_support", "nb_controllers"):
+        fallback = "false" if key == "auto_restart" else "0"
+        if a["General"].get(key, fallback) != b["General"].get(key, fallback):
+            raise TelosError(f"branch changes movie setting {key}")
+    if dict(a["mainthread_timetrack"] if "mainthread_timetrack" in a else {}) != dict(
+            b["mainthread_timetrack"] if "mainthread_timetrack" in b else {}):
+        raise TelosError("branch changes main thread clock settings")
+    left, right = io.BytesIO(original["inputs"]), io.BytesIO(files["inputs"])
+    for i in range(pos):
+        x, y = left.readline(), right.readline()
+        if x != y:
+            try:
+                xhz, xin = read_frame(x.decode("ascii").strip(), base)
+                yhz, yin = read_frame(y.decode("ascii").strip(), base)
+                if xhz == yhz and sorted(xin.split()) == sorted(yin.split()):
+                    continue
+            except ValueError:
+                pass
+            raise TelosError(f"branch changes an earlier input at frame {i}")
+    return {"movie_sha256": digest(previous), "frame": pos, "run_sha256": digest(parent / "run.json")}
+
+
+def frame_summary(path):
+    last, rows, returns, linear = -1, 0, 0, True
+    with path.open(encoding="ascii") as f:
+        for line in f:
+            fields = line.split()
+            if len(fields) != 5 or not all(s.isdecimal() for s in fields):
+                raise TelosError("incomplete libTAS frame journal")
+            n = int(fields[0])
+            returns += int(n < last)
+            if (rows and n != last + 1) or (not rows and n > 1) or fields[4] != "2":
+                linear = False
+            rows += 1
+            last = n
+    return {"rows": rows, "last": last, "returns": returns, "linear_playback": linear}
+
+
+def capture_hashes(work):
+    capture = work / "capture.mkv"
+    if not capture.is_file():
+        raise TelosError("libTAS did not produce the requested capture")
+    target = work / "media.framehash"
+    with target.open("xb") as dest:
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(capture),
+                        "-map", "0:v:0", "-map", "0:a:0?", "-fps_mode", "passthrough",
+                        "-f", "framehash", "-hash", "sha256", "-"], stdout=dest, check=True)
+    with target.open("rb") as f:
+        if not any(line.lstrip().startswith(b"0,") for line in f):
+            raise TelosError("capture contained no video frames")
+    return digest(target)
+
+
+def checked_capture(path):
+    info = read_manifest(path)
+    if info.get("status") != "finished" or not info.get("complete_linear_playback"):
+        raise TelosError(f"{path} needs uninterrupted playback through movie end")
+    source_movie(path)
+    for key, name in (("journal_sha256", "frames.tsv"), ("media_sha256", "media.framehash"),
+                      ("capture_sha256", "capture.mkv")):
+        if not info.get(key) or digest(path / name) != info[key]:
+            raise TelosError(f"{path} needs an unchanged --capture run ({name})")
+    return info
+
+
+def review(path, dest):
+    """Bundle the input movie with a local seekable video proxy. Never include the Wine prefix."""
+    info = checked_capture(path)
+    movie = path / "movie.ltm"
+    count = info["frames"]
+    if count > 30000 or movie.stat().st_size > 8 * 1024 * 1024:
+        raise TelosError("browser review supports up to 30000 frames and 8 MiB of movie data")
+    times = [0] * count
+    origin = None
+    with (path / "frames.tsv").open(encoding="ascii") as src:
+        for line in src:
+            n, sec, ns, _, _ = map(int, line.split())
+            now = sec * 10**9 + ns
+            if origin is None:
+                origin = now
+            times[n] = (now - origin) // 1000
+            if n and times[n] < times[n - 1]:
+                raise TelosError("capture clock went backwards")
+    header = json.dumps({"movieBytes": movie.stat().st_size, "us": times},
+                        separators=(",", ":")).encode("ascii")
+    with tempfile.TemporaryDirectory(dir=path) as tmp:
+        video = Path(tmp) / "proxy.mp4"
+        try:
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path / "capture.mkv"),
+                            "-map", "0:v:0", "-an", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                            "-c:v", "libx264", "-g", "12", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough",
+                            "-movflags", "+faststart", str(video)], check=True)
+        except subprocess.CalledProcessError as exc:
+            raise TelosError("could not prepare H.264 review video") from exc
+        with dest.open("xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as bundle:
+            bundle.write(b"TASVIEW1" + len(header).to_bytes(4, "little") + header)
+            for source in (movie, video):
+                with source.open("rb") as f:
+                    shutil.copyfileobj(f, bundle)
+    print(f"{dest}: import in the piano roll for local capture review")
+    return 0
+
+
+def compare_runs(left, right):
+    if left.samefile(right):
+        raise TelosError("select two distinct sessions")
+    a, b = checked_capture(left), checked_capture(right)
+    for key in ("pin", "movie_sha256"):
+        if a.get(key) != b.get(key):
+            raise TelosError(f"cannot compare sessions with different {key}")
+    for name in ("frames.tsv", "media.framehash"):
+        with (left / name).open("rb") as x, (right / name).open("rb") as y:
+            for i, (before, after) in enumerate(zip_longest(x, y), 1):
+                if before != after:
+                    print(f"{name} first difference at row {i}: {before!r} vs {after!r}")
+                    return 1
+    print("Frame timing and decoded capture match. Engine state and tier remain unverified.")
+    return 0
+
+
+def session_command(ctx, args):
+    if args.action == "review":
+        return review(args.source, args.out)
+    if args.action == "compare":
+        return compare_runs(args.left, args.right)
+    source = args.source
+    recording = source is None
+    if recording and (args.non_interactive or args.start):
+        raise TelosError("a new recording needs an interactive session without a parent")
+    score = None
+    if source is not None and not source.is_dir() and source.suffix.lower() != ".ltm":
+        score = ctx.compile(str(source))
+    cfg = ctx.cfg(score.header if score else None, run__backend="libtas")
+    if cfg["run"]["tier"] == "hands-off" or cfg["clock"]["mode"] != "virtual" or cfg["clock"]["scale"] != 100:
+        raise TelosError("libTAS sessions need virtual time at scale 100 and cannot be hands-off")
+    exe = game_path(ctx, cfg, args.exe)
+    if not exe.is_file() or exe.is_symlink():
+        raise TelosError("expected the Windows game executable")
+    names = {p.name.lower() for p in exe.parent.iterdir()}
+    if "dinput8.dll" in names:
+        raise TelosError("use a clean game directory without a dinput8 proxy")
+    if exe.name.lower() in ("swkotor.exe", "swkotor2.exe"):
+        if not {"chitin.key", "dialog.tlk"}.issubset(names):
+            raise TelosError("point game.dir at the complete KotOR installation")
+        if score and (exe.name.lower() == "swkotor2.exe") != (score.header["game"] == "k2"):
+            raise TelosError("score and KotOR executable refer to different games")
+    binary = tool(args.libtas)
+    wine = tool(cfg["game"]["wine"])
+    work = args.out.expanduser().resolve()
+    prefix = cfg["game"]["wineprefix"]
+    template = (ctx.base / Path(prefix).expanduser()).resolve(strict=True) if prefix else None
+    check_path(work)
+    if work.is_relative_to(exe.parent) or (template and work.is_relative_to(template)):
+        raise TelosError("keep sessions outside the game and Wine template")
+    if template and (not template.is_dir() or not (template / "system.reg").is_file()):
+        raise TelosError("game.wineprefix needs an initialized, stopped Wine prefix")
+    if args.capture:
+        tool("ffmpeg")
+    if args.retime and args.start:
+        raise TelosError("choose a retimed rewind or an explicit branch parent")
+    work.mkdir(mode=0o700, parents=True, exist_ok=False)
+    (work / ".gitignore").write_text("*\n", encoding="ascii")
+    movie = work / "movie.ltm"
+    info = {"format": FORMAT, "status": "preparing", "tier": "unverified",
+            "mode": "record" if recording else "play", "clock": "libTAS frame"}
+    save_manifest(work, info)
+    try:
+        clock = cfg["clock"]
+        base, count = clock["hz"], 0
+        if score:
+            export_movie(score, movie, base, clock=clock)
+            (work / "input.score").write_text(score.text(), encoding="utf-8")
+            info["score_sha256"] = score.sha256
+        elif not recording:
+            shutil.copyfile(source_movie(source), movie)
+        if not recording:
+            files, base, count = movie_data(movie)
+            title = movie_settings(files)["General"].get("game_name", "").lower()
+            if title in ("swkotor.exe", "swkotor2.exe") and title != exe.name.lower():
+                raise TelosError("movie and executable refer to different KotOR games")
+            first = io.BytesIO(files["inputs"]).readline(1025)
+            try:
+                blank = read_frame(first.decode("ascii").strip(), base) == (base, ".")
+            except ValueError:
+                blank = False
+            if count < 2 or not blank:
+                raise TelosError("libTAS reserves frame 0 for startup. Begin with '1 .' before playable inputs")
+            if args.rewind and (b"|FR" in files["inputs"] or
+                                movie_settings(files)["General"].get("auto_restart", "false") == "true"):
+                raise TelosError("use a single process movie for automated rewind")
+            info["source_sha256"] = digest(movie)
+        plan = retime_plan(args, count)
+        playback = movie
+        if plan:
+            key, old, new = plan
+            playback = work / "before.ltm"
+            movie.rename(playback)
+            move_key(playback, movie, key, old, new, 1)
+            info["retime"] = {"key": key, "old": old, "new": new}
+            files, _, _ = movie_data(movie)
+        if args.rewind:
+            info["rewind"] = dict(zip(("at", "to", "slot"), args.rewind))
+        script = work / "session.lua"
+        script.write_text(session_script(work, args, count, plan), encoding="ascii")
+        env = runtime_env(ctx, cfg, wine, work)
+        settings(work, exe, base)
+        pin = {"exe": digest(exe), "wine": digest(wine), "libtas": digest(binary),
+               "game_tree": tree_digest(exe.parent), "prefix": tree_digest(template) if template else "new",
+               "fps": base, "game": exe.name, "settings": tree_digest(work / "config")}
+        if not recording:
+            if source.is_dir() and read_manifest(source).get("pin") != pin:
+                raise TelosError("session environment changed. Supply the .ltm directly to start a separate run")
+            if args.start:
+                info["parent"] = check_parent(args.start, files, base, pin)
+            del files
+        info["pin"] = pin
+        info["status"] = "staging"
+        save_manifest(work, info)
+        stage_prefix(template, work, wine, env)
+        # Wine delegates file writes to wineserver, outside libTAS file interception.
+        # A separate copy keeps quicksaves and edits out of the source install.
+        for root, dirs, files in os.walk(exe.parent, onerror=_raise):
+            if any((Path(root) / n).is_symlink() for n in dirs + files):
+                raise TelosError("use a game template without symlinks")
+        shutil.copytree(exe.parent, work / "game")
+        game = work / "game" / exe.name
+        info["status"] = "running"
+        save_manifest(work, info)
+        argv = [str(binary), "--non-interactive" if args.non_interactive else "--input-editor",
+                "--write" if recording else "--read", str(playback), "--lua", str(script)]
+        if recording:
+            for key, value in clock_values(clock, {}).items():
+                argv.extend([CLOCK_ARGS[key], str(value)])
+        if args.capture:
+            argv.extend(["--dump", str(work / "capture.mkv")])
+        result = subprocess.run([*argv, str(game)], env=env, cwd=game.parent)
+        info["exit_code"] = result.returncode
+        if result.returncode:
+            raise TelosError(f"libTAS exited with status {result.returncode}")
+        if not movie.is_file():
+            raise TelosError("no movie was saved. Use Movie > Save Movie during recording")
+        _, _, count = movie_data(movie)
+        info.update(movie_sha256=digest(movie), frames=count)
+        if not (work / "frames.tsv").is_file():
+            raise TelosError("no frame journal was produced by libTAS")
+        summary = frame_summary(work / "frames.tsv")
+        if not summary["rows"]:
+            raise TelosError("no libTAS frame was observed")
+        info["observations"] = summary
+        info["journal_sha256"] = digest(work / "frames.tsv")
+        info["complete_linear_playback"] = bool(
+            not recording and args.non_interactive and summary["linear_playback"]
+            and summary["last"] == count - 1 and summary["rows"] >= count - 1
+            and info["source_sha256"] == info["movie_sha256"])
+        if args.start:
+            # The native editor can change a branch after the initial prefix check.
+            final_files, final_base, _ = movie_data(movie)
+            if check_parent(args.start, final_files, final_base, pin) != info["parent"]:
+                raise TelosError("the branch parent changed during playback")
+        if args.rewind and (not summary["returns"] or not (work / "restored").is_file()):
+            raise TelosError("libTAS did not report the requested return to an earlier frame")
+        if plan:
+            receipt = work / "correction.tsv"
+            expected = "".join(f"{n}\t{int(n == new)}\n" for n in sorted((old, new)))
+            if not receipt.is_file() or receipt.read_text(encoding="ascii") != expected:
+                raise TelosError("libTAS did not confirm both corrected input frames after rewind")
+        if args.non_interactive and (summary["last"] != count - 1 or
+                                     (not args.rewind and not info["complete_linear_playback"])):
+            raise TelosError("playback ended early or diverged from the movie frame sequence")
+        if args.capture:
+            info["media_sha256"] = capture_hashes(work)
+            info["capture_sha256"] = digest(work / "capture.mkv")
+        info["status"] = "finished"
+        print(f"{work}: {summary['rows']} frame observations, {summary['returns']} rewinds")
+        return 0
+    except (shutil.Error, subprocess.SubprocessError) as exc:
+        raise TelosError(f"session failed: {exc}") from exc
+    finally:
+        if info["status"] != "finished":
+            info["status"] = "incomplete"
+        save_manifest(work, info)

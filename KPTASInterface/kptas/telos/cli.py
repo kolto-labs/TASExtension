@@ -206,6 +206,17 @@ def cmd_score_fmt(ctx: Ctx, a: argparse.Namespace) -> int:
 # ---------------------------------------------------------------- running
 
 def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
+    if (a.backend or ctx.cfg()["run"]["backend"]) == "libtas":
+        from kptas.libtas_session import session_command
+        if a.attach or a.table or a.max_ticks is not None or a.mode:
+            raise TelosError("libTAS runs use frame options from telos libtas run")
+        a.action, a.source = "run", Path(a.score)
+        folder = Path(ctx.cfg()["run"]["out_dir"]).expanduser()
+        a.out = Path(a.out) if a.out else fresh_path(folder / (a.source.stem + ".tas"))
+        return session_command(ctx, a)
+    if (a.exe or a.libtas != os.environ.get("LIBTAS_BIN", "libTAS") or a.non_interactive
+            or a.capture or a.rewind or a.retime or a.checkpoint_every is not None or a.pause_at is not None):
+        raise TelosError("movie session options require --backend libtas")
     score = ctx.compile(a.score)
     if a.start:
         return run_from(ctx, a, score)
@@ -568,8 +579,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.set_defaults(fn=fn)
         return sp
 
-    def backend_opts(sp: argparse.ArgumentParser) -> None:
-        sp.add_argument("--backend", choices=BACKEND_CHOICES)
+    def backend_opts(sp: argparse.ArgumentParser, *, movies=False) -> None:
+        choices = (*BACKEND_CHOICES, "libtas") if movies else BACKEND_CHOICES
+        sp.add_argument("--backend", choices=choices)
         sp.add_argument("--attach", action="store_true",
                         help="wait for an already started game on shim.port instead of launching one")
 
@@ -583,8 +595,51 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--out", required=True, type=Path)
         if action == "import":
             s.add_argument("--game", choices=("k1", "k2"), required=True)
+    s = cmd("move", movie_command, "move a key while retaining all other inputs", actions)
+    s.add_argument("source", type=Path)
+    s.add_argument("--key", required=True)
+    s.add_argument("--at", type=int, required=True)
+    s.add_argument("--to", type=int, required=True)
+    s.add_argument("--count", type=int, default=1)
+    s.add_argument("--out", type=Path, required=True)
+    s = cmd("correct", movie_command, "replace a frame range in a new movie", actions)
+    s.add_argument("source", type=Path)
+    s.add_argument("--at", type=int, required=True, help="first zero-based movie frame")
+    s.add_argument("--count", type=int, default=1)
+    s.add_argument("--inputs", required=True, help="complete held set, e.g. 'w enter' or '.'")
+    s.add_argument("--out", type=Path, required=True)
+    s = cmd("review", movie_command, "package a capture for local piano roll review", actions)
+    s.add_argument("source", type=Path)
+    s.add_argument("--out", type=Path, required=True, help="new .tasview file")
+    s = cmd("compare", movie_command, "compare two uninterrupted libTAS captures", actions)
+    s.add_argument("left", type=Path)
+    s.add_argument("right", type=Path)
+
+    def session_options(sp):
+        sp.add_argument("--exe", type=Path, help="game exe (defaults to game.dir and game.exe)")
+        sp.add_argument("--libtas", default=os.environ.get("LIBTAS_BIN", "libTAS"))
+        sp.add_argument("--non-interactive", action="store_true")
+        sp.add_argument("--capture", action="store_true", help="encode and hash audio/video")
+        sp.add_argument("--rewind", type=int, nargs=3, metavar=("AT", "TO", "SLOT"))
+        sp.add_argument("--retime", nargs=3, metavar=("KEY", "OLD", "NEW"),
+                        help="move one key on the second pass of a non-interactive rewind")
+        sp.add_argument("--checkpoint-every", type=int, metavar="FRAMES",
+                        help="rotate through the ten session savestate slots")
+        sp.add_argument("--pause-at", type=int, metavar="FRAME")
+
+    s = cmd("run", movie_command, "start an isolated Wine and libTAS session", actions)
+    s.add_argument("source", type=Path, nargs="?", help="score, .ltm or session (omit to record)")
+    s.add_argument("--out", "-o", required=True, type=Path, help="new private session directory")
+    s.add_argument("--from", dest="start", metavar="SESSION@FRAME")
+    session_options(s)
+
     for action in ("record", "play"):
         s = cmd(action, movie_command, f"{action} with the libTAS input editor", actions)
+        if action == "play":
+            s.add_argument("--non-interactive", action="store_true",
+                           help="start playback immediately and exit on movie end (requires a display)")
+            s.add_argument("--rewind", type=int, nargs=3, metavar=("AT", "TO", "SLOT"),
+                           help="save at TO, then rewind once at AT using this libTAS slot (1..10)")
         s.add_argument("movie", type=Path)
         s.add_argument("--exe", type=Path, required=True)
         s.add_argument("--libtas", default=os.environ.get("LIBTAS_BIN", "libTAS"))
@@ -599,7 +654,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--check", action="store_true", help="exit 1 if any file would change")
     g.add_argument("--write", "-w", action="store_true", help="rewrite files in place")
 
-    s = cmd("run", cmd_run, "play a score and record a holorecord bundle")
+    s = cmd("run", cmd_run, "play a score into a holorecord or libTAS session")
     s.add_argument("score")
     s.add_argument("--out", "-o", help="bundle directory (default run.out_dir/<score>.holo)")
     s.add_argument("--max-ticks", type=int)
@@ -609,7 +664,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "the score must play what the bundle recorded up to that tick")
     s.add_argument("--mode", choices=SEEK_CHOICES, metavar="MODE",
                    help="seek mode for --from: replay, restore, hybrid or semantic (default seek.mode)")
-    backend_opts(s)
+    backend_opts(s, movies=True)
+    session_options(s)
 
     s = cmd("play", cmd_play, "play a score or a bundle's score without recording")
     s.add_argument("target")

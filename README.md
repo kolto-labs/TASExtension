@@ -8,7 +8,7 @@ The TAS part is the KPTASInterface project. Its package, and the demo, are calle
 
 ## libTAS movies
 
-[Record, edit and play libTAS movies](KPTASInterface/docs/libtas.md) with the Telos CLI. The browser source in this branch also imports supported `.ltm` files into a new piano-roll branch and exports edited inputs. Native KotOR replay still needs game-specific validation.
+[Run KotOR under Wine with libTAS](KPTASInterface/docs/libtas.md) using the Telos CLI. Sessions support recording, frame advance, rotating savestates, rewind, key corrections and capture comparison. The browser piano roll can open `.ltm` inputs and local `.tasview` captures. The libTAS path uses presentation frames. The engine journal results below apply to the separate shim path. Native KotOR replay and restoration with libTAS still need game-specific validation.
 
 ## Quickstart
 

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from kptas.libtas import KEYS, export_movie, import_movie, read_frame
+from kptas.libtas import KEYS, export_movie, import_movie, launch, read_frame, rewind_script
 from kptas.score import compile_score, keys
 from kptas.supervisor import TelosError
 
@@ -63,3 +63,16 @@ class Movies(unittest.TestCase):
         self.assertEqual(self.movie.read_bytes(), other.read_bytes())
         with self.assertRaises(FileExistsError):
             export_movie(score, self.movie)
+
+    def test_rewind_bounds(self):
+        for at, to, slot in [(12, 12, 1), (12, 13, 1), (12, 0, 1), (12, 1, 0), (12, 1, 11)]:
+            with self.subTest(at=at, to=to, slot=slot), self.assertRaises(TelosError):
+                rewind_script(at, to, slot, self.movie)
+
+    def test_no_success_without_rewind(self):
+        from unittest.mock import patch
+        with patch("kptas.libtas.subprocess.run") as run:
+            run.return_value.returncode = 0
+            with self.assertRaisesRegex(TelosError, "rewind unconfirmed"):
+                launch("libTAS", Path("/game.exe"), "--read", self.movie, (41, 12, 1))
+            self.assertIn("--lua", run.call_args.args[0])

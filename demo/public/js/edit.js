@@ -70,14 +70,14 @@ function rle(vals) {
   const out = [];
   for (const v of vals) {
     const last = out[out.length - 1];
-    if (last && sameInput(last.v, v) && sameAl(last.v, v)) last.n++;
+    if (last && !v.wheel && sameInput(last.v, v) && sameAl(last.v, v)) last.n++;
     else out.push({ n: 1, v });
   }
   return out;
 }
 const sameAl = (a, b) => JSON.stringify(a.al || null) === JSON.stringify(b.al || null);
 
-const norm = (v) => ({ bits: v.bits | 0, xbits: v.xbits | 0, mouse: v.mouse ? [v.mouse[0] | 0, v.mouse[1] | 0] : null, al: v.al && Object.keys(v.al).length ? v.al : null });
+const norm = (v) => ({ bits: v.bits | 0, extra: v.extra || [], relative: !!v.relative, wheel: v.wheel || 0, mouse: v.mouse ? [v.mouse[0] | 0, v.mouse[1] | 0] : null, al: v.al && Object.keys(v.al).length ? v.al : null });
 
 // Repeat blocks that hold any of these instructions.
 function repeatsFor(prog, srcs) {
@@ -131,17 +131,17 @@ function withNewline(lines) {
 // Append inputs after the end of the score. vals[k] is the input for tick
 // end + k (k from 0). Merges into the last note when it matches.
 function appendTail(lines, prog, vals) {
-  let k0 = vals.findIndex((v) => v && (v.bits || v.xbits || v.mouse));
+  let k0 = vals.findIndex((v) => v && (v.bits || v.extra?.length || v.mouse || v.wheel));
   if (k0 < 0) return;
   const seq = vals.map((v) => (v ? norm(v) : norm(EMPTY)));
   let last = vals.length - 1;
-  while (last >= 0 && !(seq[last].bits || seq[last].xbits || seq[last].mouse)) last--;
+  while (last >= 0 && !(seq[last].bits || seq[last].extra.length || seq[last].mouse || seq[last].wheel)) last--;
   const pieces = rle(seq.slice(0, last + 1));
   while (lines.length && lines[lines.length - 1] === '') lines.pop();
   const lastIns = prog.ins[prog.ins.length - 1];
   const lastLine = lastIns ? lastIns.line - 1 : -1;
   const tailIsNote = lastIns && lastIns.op === 'note' && !lastIns.rep && lastLine === lastCodeLine(lines);
-  if (tailIsNote && pieces.length && sameInput(inputOf(lastIns), pieces[0].v) && sameAl(inputOf(lastIns), pieces[0].v)) {
+  if (tailIsNote && !lastIns.wheel && pieces.length && sameInput(inputOf(lastIns), pieces[0].v) && sameAl(inputOf(lastIns), pieces[0].v)) {
     const { indent, comment } = splitLine(lines[lastLine]);
     lines[lastLine] = indent + noteText(lastIns.count + pieces[0].n, inputOf(lastIns)) + (comment ? '  ' + comment : '');
     pieces.shift();
@@ -187,7 +187,7 @@ export function editTicks(text, prog, model, changes) {
     // to this one, so a run of single-tick edits stays one line.
     const near = (k, v) => {
       const x = prog.ins[k];
-      return x && x.op === 'note' && !x.rep && !byIns.has(k) && Math.abs(x.line - it.line) === 1 &&
+      return x && !x.wheel && x.op === 'note' && !x.rep && !byIns.has(k) && Math.abs(x.line - it.line) === 1 &&
         sameInput(inputOf(x), v) && sameAl(inputOf(x), v) ? x : null;
     };
     const prev = pieces.length ? near(src - 1, pieces[0].v) : null;
@@ -331,7 +331,7 @@ export function ticksAsScore(prog, model, t0, t1) {
       continue;
     }
     const v = rowInput(prog, row);
-    if (run && sameInput(run.v, v) && sameAl(run.v, v)) run.n++;
+    if (run && !run.v.wheel && sameInput(run.v, v) && sameAl(run.v, v)) run.n++;
     else { flush(); run = { n: 1, v }; }
   }
   flush();

@@ -277,7 +277,7 @@ _S = frozenset
 ENUMS: dict[str, frozenset[str]] = {
     "run.tier": _S({"lab", "tas", "hands-off"}),
     "run.game": _S({"k1", "k2"}),
-    "run.backend": _S({"auto", "pysim", "simgame", "shim", "handsoff", "phasor"}),
+    "run.backend": _S({"auto", "pysim", "simgame", "shim", "handsoff", "phasor", "libtas"}),
     "game.launch_wrapper": _S({"none", "setarch_R"}),
     "tick.gate": _S({"winmain_loop_head"}),
     "tick.context": _S({"auto", "inline", "fiber"}),

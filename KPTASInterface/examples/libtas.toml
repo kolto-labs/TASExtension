@@ -1,0 +1,17 @@
+# Copy to telos.toml and point at a clean installation outside this repository.
+[run]
+backend = "libtas"
+game = "k1"
+
+[game]
+dir = "~/Games/KotOR"
+exe = "swkotor.exe"
+wine = "wine"
+# Optional stopped template. Omit for a new prefix in each private session.
+# wineprefix = "~/Games/prefix-kotor"
+
+[clock]
+mode = "virtual"
+hz = 60
+initial_realtime = "2004-02-12T00:00:00Z"
+uptime0_ms = 3600000

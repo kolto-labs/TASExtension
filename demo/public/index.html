@@ -47,7 +47,7 @@
     <button type="button" class="btn" id="b-export-score" title="Save score (Ctrl+S)">Export score</button>
     <button type="button" class="btn" id="b-export-holo">Export holorecord</button>
     <button type="button" class="btn" id="b-libtas" title="Export this branch as a libTAS movie. Stand-in waits become fixed frames.">Export .ltm</button>
-    <label class="btn file" id="import-label">Import<input type="file" id="f-import" accept=".score,.txt,.json,.ltm" class="file-in"></label>
+    <label class="btn file" id="import-label">Import<input type="file" id="f-import" accept=".score,.txt,.json,.ltm,.tasview" class="file-in"></label>
   </div>
 </header>
 
@@ -79,6 +79,8 @@
     <div class="scene-pane" id="scene-pane" role="tabpanel" aria-labelledby="tab-scene">
       <div class="stage-row" id="stage-row">
         <div class="canvas-wrap" id="canvas-wrap">
+          <video id="native-preview" muted playsinline hidden aria-label="Local libTAS capture at the selected input"></video>
+          <p id="native-stale" class="help" hidden>Inputs changed. Replay this branch under libTAS for updated footage.</p>
           <canvas id="view" width="640" height="360" role="img" aria-label="Stand-in game view. The HUD shows the tick, virtual time, held inputs and tier. The corner watermark reads TAS, with a line of glyphs that reads tool assisted."></canvas>
         </div>
         <div class="side">

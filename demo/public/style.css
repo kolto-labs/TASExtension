@@ -209,7 +209,7 @@ body.compact .compact-sr {
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
 .canvas-wrap { border: 1px solid var(--line); background: var(--void); }
-#view { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; }
+#native-preview, #view { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; }
 .side { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .transport { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .rec { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

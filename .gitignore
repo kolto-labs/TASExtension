@@ -12,3 +12,8 @@ runs/
 .DS_Store
 .wrangler/
 demo/public/media/
+# Local libTAS runs may contain private game files, save data and process state.
+*.tas/
+*.ltm
+*.ltm.bak
+*.tasview

@@ -4,6 +4,8 @@ The TAS toolkit in KPHarness. KPTASInterface is the project; InputInterfaceTelos
 
 Python 3.11 or newer. The Python side is standard library only.
 
+For the [Wine and libTAS workflow](docs/libtas.md), use `telos libtas run` or set `run.backend = "libtas"` for `telos run`. This driver records native movie frames. HOLO engine ticks, memory inspection and tier judgments remain separate.
+
 ## Layout
 
 ```
@@ -14,6 +16,8 @@ KPTASInterface/
     tier/         environment pin, computed tier, judge replay
     backend/      pysim, shim, handsoff and phasor backends, the staging ring
     telos/        the telos command line and REPL
+    libtas.py     native movie conversion and correction
+    libtas_session.py  Wine staging, libTAS driver, frame journal and capture review
     config.py     telos.toml loader
     types.py      the contract's byte layouts
     supervisor.py launches a backend, drives a score, survives relaunches
