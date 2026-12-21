@@ -117,7 +117,7 @@ def assess(b: Bundle, cfg: Mapping[str, Any] | None = None) -> Assessment:
     if last is None:
         rows.append(("judge", None, "no judge receipt for this key; run telos verify --fresh"))
     else:
-        cap = None if last[1].result in ("pass", "best_effort") else Tier.LAB
+        cap = None if last[1].result == "pass" else Tier.LAB
         rows.append(("judge", cap, f"last judge {last[1].result} in {last[0]}"
                      + (f", first divergence at tick {last[1].first_divergence}"
                         if last[1].first_divergence is not None else "")))
@@ -141,7 +141,7 @@ def assess(b: Bundle, cfg: Mapping[str, Any] | None = None) -> Assessment:
         why.append(f"effective tier {eff.label} is below tas")
     if authored:
         why.append(f"{len(authored)} tick(s) carry RESTORE or FILES_RESTORE, first {authored[0]}")
-    if last is None or last[1].result not in ("pass", "best_effort"):
+    if last is None or last[1].result != "pass":
         why.append("no passing judge receipt")
     return Assessment(rows, eff, not why, why, checks)
 

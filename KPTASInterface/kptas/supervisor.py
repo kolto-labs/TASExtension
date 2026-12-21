@@ -74,7 +74,7 @@ def clock_env(cfg: Mapping[str, Any], hz: int | None = None) -> str:
     """KPTAS_CLOCK value: semicolon-separated key=decimal pairs, trivial to parse without a CRT."""
     c = cfg["clock"]
     parts = {"mode": c["mode"], "hz": hz or c["hz"], "qpf_hz": c["qpf_hz"],
-             "uptime0_ms": c["uptime0_ms"], "initial_realtime": filetime(c["initial_realtime"])}
+             "uptime0_ms": c["uptime0_ms"], "initial_ft": filetime(c["initial_realtime"])}
     return ";".join(f"{k}={v}" for k, v in parts.items())
 
 
@@ -375,6 +375,9 @@ def _journal_fields(journal: bytes) -> dict[str, Any]:
         return {}
     if not isinstance(obj, dict):
         return {}
+    for short, key in (("sp","server_passes"), ("st","subticks"), ("in","input")):
+        if short in obj:
+            obj.setdefault(key, obj[short])
     return {k: obj[k] for k in ("server_passes", "subticks", "input") if k in obj}
 
 
@@ -438,6 +441,8 @@ class Supervisor:
         """Start a new epoch: launch or attach, hello, tier.lock, clock, start."""
         if self.backend is not None:
             raise TelosError("a backend is already open")
+        if self.name == "simgame" and not self.attach_mode:
+            raise TelosError("bundled SimGame uses control files, attach a wire-compatible harness explicitly")
         if self.name in PROCESS_BACKENDS:
             sess = session_dir(self.cfg, self.run_name) / f"epoch-{self.epoch + 1}"
             self.link = open_link(self.cfg, self.name, sess, attach=self.attach_mode,
@@ -461,6 +466,8 @@ class Supervisor:
 
     def probe(self) -> Caps:
         """hello only: launch or attach, read caps, then shut down without starting."""
+        if self.name == "simgame" and not self.attach_mode:
+            raise TelosError("bundled SimGame uses control files, attach a wire-compatible harness explicitly")
         if self.name in PROCESS_BACKENDS:
             sess = session_dir(self.cfg, self.run_name) / "probe"
             self.link = open_link(self.cfg, self.name, sess, attach=self.attach_mode,

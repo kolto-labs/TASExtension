@@ -255,15 +255,8 @@ class HandsOff:
         return self._report(self._ticks(n, note), ())
 
     def wait(self, event: str, arg: str | None, timeout_ticks: int, note: Any = None) -> StepReport:
-        """No engine events are observable: hold for the timeout, report the wait as met, and hash a frame
-        (best effort) into a separate "frame" event."""
         self._alive()
-        vc = self._ticks(max(1, timeout_ticks), note)
-        png = self.frame()
-        evs = (EngineEvent(event, self._tick, arg),
-               EngineEvent("frame", self._tick, hashlib.sha256(png or b"").hexdigest()))
-        self._events.extend(evs)
-        return self._report(vc | VerbClass.WAIT | VerbClass.SCREEN, evs)
+        raise BackendError(f"hands-off cannot observe {event!r}, use a timed note and a review marker")
 
     def _alive(self) -> None:
         if not self._started:

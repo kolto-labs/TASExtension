@@ -587,6 +587,23 @@ def build_parser() -> argparse.ArgumentParser:
 
     from kptas.libtas import command as movie_command
 
+    def native_product(ctx, args):
+        # Import the paired package in a separate interpreter. Never put both
+        # wire clients on the same module search path.
+        root = args.root.expanduser().resolve(strict=True)
+        for member in ("kptas/__main__.py", "kptas/backend/shim.py", "native/shim/src/wire.cpp"):
+            if not (root / member).is_file():
+                raise TelosError(f"missing paired native product source {member}")
+        import subprocess
+        command = [sys.executable, "-I", "-c",
+                   "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
+                   "runpy.run_module('kptas',run_name='__main__')", str(root)]
+        return subprocess.call(command + args.arguments)
+
+    s = cmd("native-product", native_product, "use a trusted paired C++ product checkout")
+    s.add_argument("root", type=Path)
+    s.add_argument("arguments", nargs=argparse.REMAINDER)
+
     lt = sub.add_parser("libtas", help="convert, record or play libTAS movies")
     actions = lt.add_subparsers(dest="action", required=True, parser_class=_Parser)
     for action in ("export", "import"):

@@ -164,6 +164,14 @@ def note_to_wire(note: Any) -> dict[str, Any]:
             "msgs": [note.osev] if note.osev else []}
 
 
+def _step_input(note):
+    from kptas.supervisor import note_text
+    fields = note_to_wire(note)
+    if fields["msgs"]:
+        raise BackendError("shim cannot deliver OS messages")
+    return dict(fields, note=note_text(note) if note is not None else ".")
+
+
 def _hex(b: bytes | None) -> str | None:
     return None if b is None else b.hex()
 
@@ -329,6 +337,8 @@ class ShimBackend:
         hello = self.wire.request("hello", {"proto": WIRE_PROTO})
         if hello.get("proto") != WIRE_PROTO:
             raise BackendError(f"shim speaks {hello.get('proto')!r}, not {WIRE_PROTO}")
+        if hello.get("caps", {}).get("wire_revision") != 2:
+            raise BackendError("incompatible shim, rebuild the paired wire revision 2 DLL")
         self.hello = hello
         self._epoch = int(hello.get("epoch", self._epoch))
         self._caps = Caps.from_hello({**hello, "backend": self.name})
@@ -339,8 +349,12 @@ class ShimBackend:
         if self._ring_attached:
             return
         assert self.ring is not None and self.session_dir is not None
-        self.ring_header = self._call("ring.attach", {"path": win_path(self.ring.path, self._wine),
-                                                      "bytes": 4096 + self.ring.capacity}).get("header")
+        reply = self._call("ring.attach", {"path": win_path(self.ring.path, self._wine),
+                                                      "bytes": 4096 + self.ring.capacity,
+                                                      "mb": self.cfg["shim"]["ring_mb"]})
+        self.ring_header = reply.get("header", reply)
+        if self.ring_header.get("capacity") != self.ring.capacity:
+            raise BackendError("mapped ring capacity mismatch")
         self.ring.set_consumer()
         self._ring_attached = True
 
@@ -386,6 +400,10 @@ class ShimBackend:
 
     def start(self) -> StepReport:
         self._ensure_ring()
+        enable = self.cfg["capture"]["enabled"] is not False
+        ack = self.capture("dirty", enabled=enable)
+        if ack.get("enabled") != enable or (enable and not ack.get("ring")):
+            raise BackendError("capture negotiation failed")
         rep = StepReport.from_wire(self._call("start"))
         self._started = True
         return self._note_events(rep)
@@ -426,11 +444,13 @@ class ShimBackend:
 
     def step(self, n: int, note: Any = None) -> StepReport:
         return self._note_events(StepReport.from_wire(
-            self._call("step", {"n": n, "note": note_to_wire(note)}, timeout_s=0)))
+            self._call("step", {"n": n, **_step_input(note)}, timeout_s=0)))
 
     def wait(self, event: str, arg: str | None, timeout_ticks: int, note: Any = None) -> StepReport:
+        if event != "load.done" or arg is not None:
+            raise BackendError("only unqualified load.done is observable on this shim")
         res = self._call("wait", {"event": event, "arg": arg, "timeout": timeout_ticks,
-                                  "note": note_to_wire(note)}, timeout_s=0)
+                                  **_step_input(note)}, timeout_s=0)
         self.last_waited = res.get("waited")
         return self._note_events(StepReport.from_wire(res))
 
@@ -446,6 +466,7 @@ class ShimBackend:
         cap = self.cfg.get("capture", {})
         self._ensure_ring()
         return self._call("capture", {"enabled": enabled, "tracker": cap.get("tracker", "auto"),
+                                      "keyframe_every": self.cfg["seek"]["keyframe_every"],
                                       "classes": list(cap.get("sim_classes", ())), "sweep": kind == "full"})
 
     def records(self) -> Iterator[StagingRecord]:

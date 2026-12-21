@@ -9,7 +9,7 @@
 #include "shim.h"
 
 char g_note[256] = ".";
-u8 g_input_hash[16];
+u8 g_input_hash[32];
 
 #define NPAGES ((EXE_DATA_END - EXE_DATA_VA) / 4096)
 static u8 g_pages[NPAGES][16];
@@ -124,8 +124,8 @@ static void sort_sites(void) {
     }
 }
 
-/* Build the canonical entry for tick g_gate.tick. digest_out = BLAKE2s-128(entry). */
-void journal_tick(buf_t *b, u8 digest_out[16]) {
+/* Build the canonical entry for tick g_gate.tick. digest_out = SHA-256(entry). */
+void journal_tick(buf_t *b, u8 digest_out[32]) {
     u8 d[16];
     /* .data pages */
     for (u32 i = 0; i < NPAGES; i++) blake2s128((const void *)(uintptr_t)(EXE_DATA_VA + i * 4096), 4096, g_pages[i]);
@@ -148,7 +148,7 @@ void journal_tick(buf_t *b, u8 digest_out[16]) {
     b_str(b, "\",\"data\":\""); b_hex(b, root, 16);
     b_str(b, "\",\"hg\":"); b_u64(b, SH->hang_trips);
     b_str(b, ",\"hr\":"); b_u64(b, holdrand);
-    b_str(b, ",\"in\":\""); b_hex(b, g_input_hash, 16);
+    b_str(b, ",\"in\":\""); b_hex(b, g_input_hash, 32);
     b_str(b, "\",\"joins\":"); b_u64(b, SH->joins);
     msg_tick_digest(d);
     b_str(b, ",\"msg\":{\"d\":\""); b_hex(b, d, 16);
@@ -180,5 +180,5 @@ void journal_tick(buf_t *b, u8 digest_out[16]) {
     b_str(b, ",\"trips\":"); b_u64(b, g_guard_trips);
     b_str(b, ",\"v\":"); b_u64(b, g_clk.v);
     b_str(b, "}");
-    blake2s128(b->p, b->n, digest_out);
+    sha256(b->p, b->n, digest_out);
 }

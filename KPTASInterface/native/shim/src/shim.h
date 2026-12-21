@@ -193,7 +193,7 @@ typedef struct {
     int rel_x, rel_y; /* per-tick delta */
     int wheel;        /* one-shot, first tick of the note */
 } input_t;
-void di_stage(const input_t *in, int first_tick, u32 time_ms, u8 hash_out[16]);
+void di_stage(const input_t *in, int first_tick, u32 time_ms, u8 hash_out[32]);
 void di_set_cursor(int x, int y);
 void di_init_objects(void);
 extern u32 g_di_reads_kbd, g_di_reads_mouse;
@@ -226,13 +226,13 @@ void entry_work(void);
 extern volatile LONG g_last_gate_ms;
 
 /* ---- journal.c ---- */
-void journal_tick(buf_t *out, u8 digest_out[16]);
+void journal_tick(buf_t *out, u8 digest_out[32]);
 void journal_data_pages(u8 *out_digests, u32 *npages);
 void rand_count(u32 site);
 void srand_note(u32 site, u32 seed);
 void journal_tick_reset(void);
 extern char g_note[256];
-extern u8 g_input_hash[16];
+extern u8 g_input_hash[32];
 
 /* ---- wire.c ---- */
 int wire_connect(void);
@@ -275,6 +275,7 @@ int state_restore(u64 tick, const u8 root[32], const char *winpath, buf_t *out);
 void state_stats_json(buf_t *b);
 void state_audit_json(buf_t *b);
 extern int g_capture_on;
+extern u32 g_sweep_every;
 extern u8 g_root[32];
 extern int g_root_valid;
 

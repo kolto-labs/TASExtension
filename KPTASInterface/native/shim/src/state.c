@@ -13,6 +13,7 @@
 #include "shim.h"
 
 shim_hg *SH;
+u32 g_sweep_every = 600;
 int g_capture_on;
 u8 g_root[32];
 int g_root_valid;
@@ -127,7 +128,7 @@ void state_capture(u64 tick, const char *journal, u32 jlen) {
     g_jptr = journal;
     g_jlen = jlen;
     scrub_stacks();
-    kst_capture_tick(tick, 0);
+    kst_capture_tick(tick, g_sweep_every && tick % g_sweep_every == 0);
     g_jptr = 0;
     kst_root(g_root);
     g_root_valid = 1;

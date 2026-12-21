@@ -362,7 +362,7 @@ static void capture(u64 tick, int sweep) {
         K->mark_lo = KST_NONE;
         K->mark_hi = 0;
     }
-    kst__emit_close(tick, (u16)(KST_F_RESTORE_POINT | (sweep ? KST_F_FULL : 0)));
+    kst__emit_close(tick, (u16)(sweep ? KST_F_FULL : 0));
     u64 t3 = kst_qpc();
     kst__compute_root();
     u64 t4 = kst_qpc();

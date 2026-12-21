@@ -229,7 +229,7 @@ HRESULT di_create(void **out) {
 void di_set_cursor(int x, int y) { g_vcur_x = x; g_vcur_y = y; }
 
 /* Stage the input for the next tick (contract 5.3 step 7). */
-void di_stage(const input_t *in, int first_tick, u32 time_ms, u8 hash_out[16]) {
+void di_stage(const input_t *in, int first_tick, u32 time_ms, u8 hash_out[32]) {
     u32 nev = 0;
     for (int pass = 0; pass < 2; pass++) {  /* releases first, then presses, ascending DIK */
         for (int k = 1; k < 256; k++) {
@@ -282,5 +282,5 @@ void di_stage(const input_t *in, int first_tick, u32 time_ms, u8 hash_out[16]) {
     memcpy(frame.btn, g_btn, 4);
     frame.dx = dx; frame.dy = dy; frame.dz = dz; frame.nev = nev;
     frame.cx = g_vcur_x; frame.cy = g_vcur_y;
-    blake2s128(&frame, sizeof frame, hash_out);
+    sha256(&frame, sizeof frame, hash_out);
 }

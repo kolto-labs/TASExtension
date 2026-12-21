@@ -38,10 +38,11 @@ static int g_release;
 static input_t g_input;          /* held input for the running request */
 static char g_req_note[256] = ".";
 static int g_first_tick;
+static int hello_ok, clock_ok;
 static u32 g_verbclass_tick, g_verbclass_acc;
 static u32 g_events_step;       /* bit0 load.done */
 static u32 g_last_load_done;
-static u8 g_last_jdig[16];
+static u8 g_last_jdig[32];
 
 #define VC_INPUT 1u
 #define VC_GATE 4u
@@ -159,11 +160,16 @@ static void reply_err(i64 id, const char *code, const char *msg) {
 
 static void step_report(buf_t *b, int waited) {
     b_str(b, "{\"epoch\":1,\"events\":[");
-    if (g_events_step & 1) b_str(b, "\"load.done\"");
+    if (g_events_step & 1) {
+        b_str(b, "{\"name\":\"load.done\",\"tick\":");
+        b_u64(b, g_gate.tick);
+        b_ch(b, '}');
+    }
     b_str(b, "],\"journal\":\"");
-    b_hex(b, g_last_jdig, 16);
-    b_str(b, "\",\"outcome\":\"alive\",\"reason\":1,\"restore_point\":");
-    b_str(b, (g_capture_on && g_root_valid) ? "true" : "false");
+    b_hex(b, g_last_jdig, 32);
+    b_str(b, "\",\"outcome\":\"alive\",\"reason\":");
+    b_u64(b, g_capture_on && g_root_valid ? 255 : 1);
+    b_str(b, ",\"restore_point\":false");
     b_str(b, ",\"server_passes\":");
     b_u64(b, g_gate.server_passes);
     b_str(b, ",\"state_root\":");
@@ -240,7 +246,7 @@ static void do_hello(i64 id) {
     reply_begin(&b, id);
     b_str(&b, "{\"build\":\"k1_gog_103\",\"caps\":{\"capture\":true,\"clock\":[\"virtual\"],\"context\":\"fiber\"");
     b_str(&b, ",\"dinput\":\"virtual_device\",\"gl_names\":\"virtual\",\"handles\":\"virtual\",\"heap\":\"arena\"");
-    b_str(&b, ",\"messages\":\"interpose\",\"restore\":true,\"threads\":\"slots_serial\"}");
+    b_str(&b, ",\"messages\":\"interpose\",\"restore\":false,\"wire_revision\":2,\"tier_ceiling\":\"lab\",\"clock_modes\":[\"virtual\"],\"fiber\":true,\"ring\":true,\"input_paths\":[\"dinput\"],\"thread_models\":[\"slots\"],\"tick_source\":\"winmain_loop_head\",\"threads\":\"slots_serial\"}");
     b_str(&b, ",\"epoch\":1,\"exe_sha256\":\"");
     if (ok2) b_hex(&b, exe_sha, 32);
     b_str(&b, "\",\"hooks\":");
@@ -387,6 +393,7 @@ static void do_memwrite(i64 id, jnode *args) {
     if (!a || !n) { reply_err(id, "bad_args", "addr and data_b64"); return; }
     if (IsBadWritePtr((void *)(uintptr_t)a, n)) { reply_err(id, "bad_args", "unwritable range"); return; }
     memcpy((void *)(uintptr_t)a, data, n);
+    g_verbclass_tick |= (1u << 16);
     slog("mem.write %x+%u (lab)", (u32)a, n);
     buf_t b;
     reply_begin(&b, id);
@@ -420,7 +427,14 @@ static void handle(char *line, u32 len, int phase) {
     buf_t b;
     if (!verb_allowed(verb)) { reply_err(id, "refused", "verb outside the locked tier"); return; }
 
-    if (k_streq(verb, "hello")) { do_hello(id); return; }
+    if (k_streq(verb, "hello")) {
+        if (!k_streq(jstr(jget(args, "proto"), ""), PROTO)) { reply_err(id,"bad_args","protocol"); return; }
+        hello_ok = 1;
+        do_hello(id); return;
+    }
+    if (!k_streq(verb,"bye") && (!hello_ok || (!g_tier_locked && !k_streq(verb,"tier.lock")))) {
+        reply_err(id,"state","hello and tier.lock required"); return;
+    }
     if (k_streq(verb, "tier.lock")) {
         const char *t = jstr(jget(args, "tier"), "lab");
         if (g_gate.started) { reply_err(id, "state", "tier.lock must come before start"); return; }
@@ -430,7 +444,7 @@ static void handle(char *line, u32 len, int phase) {
         g_tier_locked = 1;
         reply_begin(&b, id);
         b_str(&b, "{\"allow\":[\"hello\",\"tier.lock\",\"clock\",\"subscribe\",\"ring.attach\",\"capture\",\"start\",\"step\",\"input\",\"wait\",\"digest\",\"mem.read\",\"semantic.read\",\"gate\",\"restore\",\"verify\",\"stats\",\"bye\"");
-        if (k_streq(t, "lab")) b_str(&b, ",\"mem.write\",\"semantic.apply\"");
+        if (k_streq(t, "lab")) b_str(&b, ",\"mem.write\"");
         b_str(&b, "],\"tier\":");
         b_jstr(&b, g_tier);
         b_ch(&b, '}');
@@ -443,7 +457,7 @@ static void handle(char *line, u32 len, int phase) {
         if (!k_streq(mode, g_clk.mode ? "wall" : "virtual")) { reply_err(id, "state", "mode differs from the DllMain origin"); return; }
         i64 q = jint(jget(args, "qpf_hz"), (i64)g_clk.qpf);
         i64 u0 = jint(jget(args, "uptime0_ms"), (i64)g_clk.uptime0_ms);
-        i64 ft = jint(jget(args, "initial_ft"), (i64)g_clk.initial_ft);
+        i64 ft = jint(jget(args, "initial_realtime"), jint(jget(args, "initial_ft"), (i64)g_clk.initial_ft));
         if ((u64)q != g_clk.qpf || (u64)u0 != g_clk.uptime0_ms || (u64)ft != g_clk.initial_ft) {
             reply_err(id, "state", "clock origin must repeat the one DllMain installed (KPTAS_CLOCK)");
             return;
@@ -462,6 +476,7 @@ static void handle(char *line, u32 len, int phase) {
             }
         }
         reply_begin(&b, id);
+        clock_ok = 1;
         b_str(&b, "{\"hooked\":");
         list_json(&b, g_hooks_list);
         b_str(&b, ",\"mode\":");
@@ -485,6 +500,7 @@ static void handle(char *line, u32 len, int phase) {
     }
     if (k_streq(verb, "start")) {
         if (phase != 0 || g_gate.started) { reply_err(id, "state", "already started"); return; }
+        if (!clock_ok) { reply_err(id,"state","clock required"); return; }
         g_gate.started = 1;
         g_gate.tick = 0;
         clock_set_tick(0);
@@ -556,6 +572,7 @@ static void handle(char *line, u32 len, int phase) {
     if (k_streq(verb, "capture")) {
         if (g_gate.started) { reply_err(id, "state", "capture must be set before start"); return; }
         jnode *en = jget(args, "enabled");
+        g_sweep_every = (u32)jint(jget(args, "keyframe_every"), 600);
         g_capture_on = en ? (int)en->num : 1;
         reply_begin(&b, id);
         b_str(&b, "{\"classes\":[{\"name\":\"game_arena\",\"ranges\":[[\"0x31000000\",\"0x71000000\"]]},");
@@ -569,6 +586,7 @@ static void handle(char *line, u32 len, int phase) {
         return;
     }
     if (k_streq(verb, "restore")) {
+        if (!k_streq(g_tier,"lab")) { reply_err(id,"refused","resource restore unqualified"); return; }
         if (phase != 1) { reply_err(id, "state", "restore runs at the gate after start"); return; }
         if (!g_capture_on) { reply_err(id, "state", "capture is off"); return; }
         i64 t = jint(jget(args, "tick"), -1);
@@ -592,7 +610,7 @@ static void handle(char *line, u32 len, int phase) {
         reply_begin(&b, id);
         b_raw(&b, rb.p, rb.n);
         reply_end(&b);
-        if (ok) g_verbclass_tick |= VC_CAPTURE;
+        if (ok) g_verbclass_tick |= (1u << 9);
         return;
     }
     if (k_streq(verb, "verify") || k_streq(verb, "stats")) {
@@ -749,6 +767,9 @@ void wire_gate_hook(void) {
     di_stage(&g_input, g_first_tick, ms, g_input_hash);
     g_first_tick = 0;
     memcpy(g_note, g_req_note, sizeof g_note);
-    g_verbclass_tick = VC_GATE | VC_CLOCK | VC_INPUT;
+    g_verbclass_tick |= VC_GATE | VC_INPUT;
+    if (!g_clk.mode) g_verbclass_tick |= VC_CLOCK;
+    if (g_wait_id >= 0) g_verbclass_tick |= VC_WAIT;
+    if (g_capture_on) g_verbclass_tick |= VC_CAPTURE;
     QueryPerformanceCounter(&g_t_release);
 }
