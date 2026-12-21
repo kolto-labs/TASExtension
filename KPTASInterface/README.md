@@ -6,6 +6,8 @@ Python 3.11 or newer. The Python side is standard library only.
 
 For the [Wine and libTAS workflow](docs/libtas.md), use `telos libtas run` or set `run.backend = "libtas"` for `telos run`. This driver records native movie frames. HOLO engine ticks, memory inspection and tier judgments remain separate.
 
+See the [contract and Discord audit](docs/conformance.md), [configuration coverage](docs/configuration-audit.md) and [prioritized implementation TODO](docs/implementation-todo.md) for the source-level status and outstanding work.
+
 ## Layout
 
 ```
