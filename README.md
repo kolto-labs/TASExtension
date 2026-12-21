@@ -6,6 +6,10 @@ The TAS part is the KPTASInterface project. Its package, and the demo, are calle
 
 **Try it in a browser:** <https://kptas-demo.bocloud.workers.dev>. The game there is a small stand-in, not KotOR, so the tools can be tried without an install.
 
+## libTAS movies
+
+[Record, edit and play libTAS movies](KPTASInterface/docs/libtas.md) with the Telos CLI. The browser source in this branch also imports supported `.ltm` files into a new piano-roll branch and exports edited inputs. Native KotOR replay still needs game-specific validation.
+
 ## Quickstart
 
 Python 3.11 or newer, standard library only. No game needed. From the repo root:

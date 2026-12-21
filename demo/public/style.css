@@ -80,7 +80,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
   background: var(--panel); border: 1px solid var(--bacta);
 }
 body.compact .ovf-btn { display: inline-flex; }
-.files { display: flex; gap: 6px; align-items: center; }
+.files { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .file { position: relative; overflow: hidden; }
 .file:focus-within { outline: 2px solid var(--bacta); outline-offset: 2px; }
 .file-in { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }

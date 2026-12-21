@@ -1,0 +1,12 @@
+#!score v1 game=k1 hz=60 start=boot
+# Input editing example only. These timings do not assume a particular game state.
+@mark confirm
+5 .
+1 enter
+2 .
+@mark quicksave
+1 f4
+3 .
+@mark quickload
+1 f5
+5 .

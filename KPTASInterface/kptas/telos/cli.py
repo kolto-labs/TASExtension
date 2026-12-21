@@ -573,6 +573,22 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--attach", action="store_true",
                         help="wait for an already started game on shim.port instead of launching one")
 
+    from kptas.libtas import command as movie_command
+
+    lt = sub.add_parser("libtas", help="convert, record or play libTAS movies")
+    actions = lt.add_subparsers(dest="action", required=True, parser_class=_Parser)
+    for action in ("export", "import"):
+        s = cmd(action, movie_command, "score to .ltm" if action == "export" else ".ltm to score", actions)
+        s.add_argument("source", type=Path)
+        s.add_argument("--out", required=True, type=Path)
+        if action == "import":
+            s.add_argument("--game", choices=("k1", "k2"), required=True)
+    for action in ("record", "play"):
+        s = cmd(action, movie_command, f"{action} with the libTAS input editor", actions)
+        s.add_argument("movie", type=Path)
+        s.add_argument("--exe", type=Path, required=True)
+        s.add_argument("--libtas", default=os.environ.get("LIBTAS_BIN", "libTAS"))
+
     sc = sub.add_parser("score", help="check or format score files")
     ssub = sc.add_subparsers(dest="sub", required=True, metavar="action", parser_class=_Parser)
     s = cmd("check", cmd_score_check, "compile scores and report errors", ssub)

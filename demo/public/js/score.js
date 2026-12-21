@@ -15,11 +15,11 @@ export const HZ_MIN = 10, HZ_MAX = 240;
 
 // Keys the roll shows but the stand-in scene does not read. They reach the
 // score and the roll, never the sim: only `bits` is passed to step().
-export const XKEYS = ['q', 'e', 'space', 'tab', 'esc', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+export const XKEYS = ['q', 'e', 'space', 'tab', 'esc', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'enter', 'f4', 'f5'];
 export const XBIT = Object.fromEntries(XKEYS.map((k, i) => [k, 1 << i]));
 export const KEY_ORDER = ['w', 'a', 's', 'd', ...XKEYS];
 export const BUTTONS = ['lmb', 'rmb'];
-const SYN = { escape: 'esc' };
+const SYN = { escape: 'esc', return: 'enter' };
 
 export const isKey = (k) => k in BIT || k in XBIT;
 export const heldIn = (inp, k) => (k in BIT ? (inp.bits & BIT[k]) !== 0 : (inp.xbits & XBIT[k]) !== 0);

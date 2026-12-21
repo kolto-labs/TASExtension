@@ -28,6 +28,7 @@ const K1 = {
   3: 'Activate Right Action, dialog reply 3', 4: 'Activate Friendly Power, dialog reply 4',
   5: 'Activate Medical Item, dialog reply 5', 6: 'Activate Non-medical Item, dialog reply 6',
   7: 'Activate Mine, dialog reply 7', 8: 'Dialog reply 8', 9: 'Dialog reply 9',
+  enter: 'Confirm', f4: 'Quick Save', f5: 'Quick Load',
   lmb: 'Left mouse button', rmb: 'Right mouse button', mx: 'Mouse x', my: 'Mouse y',
 };
 const STANDIN = { w: 'moves up', a: 'moves left', s: 'moves down', d: 'moves right', lmb: 'opens the door and attacks', rmb: 'runs' };
@@ -42,6 +43,9 @@ function makeCols() {
   for (const k of ['w', 'a', 's', 'd', 'q', 'e']) add(k, 20, 'key', k, k === 'w' ? 4 : 0);
   for (const k of ['space', 'tab', 'esc']) add(k, 32, 'key', k === 'space' ? 'spc' : k, k === 'space' ? 6 : 0);
   for (let d = 1; d <= 9; d++) add(String(d), 16, 'key', String(d), d === 1 ? 6 : 0);
+  add('enter', 44, 'key', 'enter', 6);
+  add('f4', 26, 'key');
+  add('f5', 26, 'key');
   add('lmb', 30, 'key', 'lmb', 6);
   add('rmb', 30, 'key', 'rmb');
   add('mx', 52, 'mouse', 'mouse x', 6);

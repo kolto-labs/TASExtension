@@ -14,6 +14,7 @@ import { buildRows, rowMarks, rowSegments, rowInput, editTicks, unrollRepeats, i
 import { Roll, COLS, FIRST_INPUT, stateText } from './roll.js';
 import { drawScene, drawTimeline, fmtVt, thumbnail, TIER_COLOR } from './render.js';
 import { compileWatch, readWatch, fmtWatch, sparkline, hexView } from './memory.js';
+import { movieOf, scoreFromMovie } from './libtas.js';
 import { Footage } from './footage.js';
 
 const $ = (id) => document.getElementById(id);
@@ -540,7 +541,7 @@ show [--from N] [--to N] [--legend] [--limit N]
 tier show | tier explain
 status | score | save PATH | undo | help
 cockpit only: step [n] (same as 'n .'), tier set lab|tas|hands-off, record on|off,
-              checkout NAME, export score|holo, import`;
+              checkout NAME, export score|holo|ltm, import`;
 
 function flag(args, name) { const i = args.indexOf(name); if (i < 0) return false; args.splice(i, 1); return true; }
 function opt(args, name) {
@@ -735,7 +736,8 @@ async function runCommand(line) {
     case 'export': {
       if (args[0] === 'score') exportScore();
       else if (args[0] === 'holo') exportHoloFile();
-      else print('export takes score or holo', 'warn');
+      else if (args[0] === 'ltm') exportMovie();
+      else print('export takes score, holo or ltm', 'warn');
       return;
     }
     case 'import': $('f-import').click(); return;
@@ -854,6 +856,26 @@ function exportScore() {
   download(name, app.b.score, 'text/plain');
   print(`exported ${name}`, 'ok');
 }
+async function exportMovie() {
+  pause();
+  flushEdit();
+  const button = $('b-libtas');
+  button.disabled = true;
+  try {
+    if (app.errLines.size || el.score.value !== app.b.score) throw Error('Fix score errors before exporting.');
+    const name = baseName() + '-' + app.b.name.replace(/[^A-Za-z0-9_.-]/g, '_') + '.ltm';
+    const { blob, frames, waits } = await movieOf(app.b);
+    download(name, blob, 'application/gzip');
+    const message = `libTAS · ${frames} frames · ${waits} stand-in wait frames · game replay unverified`;
+    say(el.scoreStatus, message, 'ok');
+    print(message, 'ok');
+  } catch (error) {
+    say(el.scoreStatus, error.message, 'warn');
+    print(error.message, 'warn');
+  } finally {
+    button.disabled = false;
+  }
+}
 function exportHoloFile() {
   flushEdit();
   app.b.t = app.t;
@@ -865,6 +887,22 @@ function exportHoloFile() {
 async function importFile(file) {
   if (!file) return;
   if (file.size > 20 * 1024 * 1024) { print('That file is over 20 MB. Import a score or a holorecord from this page.', 'warn'); return; }
+  if (/\.ltm$/i.test(file.name)) {
+    try {
+      const text = await scoreFromMovie(file);
+      const parsedMovie = parseScore(text);
+      if (parsedMovie.errors.length) throw Error(parsedMovie.errors[0].msg);
+      flushEdit();
+      if (app.errLines.size) throw Error('Fix the current score before importing.');
+      branchAt(0, 'movie');
+      setScore(text, 'Import libTAS inputs');
+      say(el.scoreStatus, 'Imported inputs as a new branch. Stand-in preview only.', 'ok');
+    } catch (error) {
+      say(el.scoreStatus, error.message, 'warn');
+      print(error.message, 'warn');
+    }
+    return;
+  }
   const text = await file.text();
   let obj = null;
   if (/^\s*\{/.test(text)) { try { obj = JSON.parse(text); } catch { obj = null; } }
@@ -1464,6 +1502,7 @@ function bind() {
       k.setAttribute('aria-pressed', String(!!(app.rec.bits & bit)));
     });
   }
+  $('b-libtas').addEventListener('click', exportMovie);
   $('b-export-score').addEventListener('click', exportScore);
   $('b-export-holo').addEventListener('click', exportHoloFile);
   $('f-import').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; importFile(f); });
