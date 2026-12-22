@@ -378,7 +378,8 @@ callback.onFrame(function()
     local n = movie.currentFrame()
     if phase == 'saved' and runtime.stateReceipt then
         local id,frame,count = runtime.stateReceipt({slot})
-        if id <= before or frame ~= {target} then
+        if id <= before or frame ~= {target} or
+           (version and (id ~= version or count ~= loads)) then
             phase = 'failed'
             return
         end
@@ -400,7 +401,7 @@ callback.onFrame(function()
             end
         end
         if n == {target} or n == {target + 1} then
-            phase = 'done' 
+            phase = 'done'
             local result = assert(io.open("{encoded}", "w"))
             result:write(tostring(n))
             result:close()

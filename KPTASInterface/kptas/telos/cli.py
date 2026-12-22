@@ -606,6 +606,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     lt = sub.add_parser("libtas", help="convert, record or play libTAS movies")
     actions = lt.add_subparsers(dest="action", required=True, parser_class=_Parser)
+    from kptas.live_server import serve as serve_live
+    s = cmd("serve", serve_live, "serve one live controller over HTTPS", actions)
+    s.add_argument("source", type=Path)
+    s.add_argument("--bind", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8443)
+    s.add_argument("--cert", type=Path, required=True)
+    s.add_argument("--key", type=Path, required=True)
+    s.add_argument("--token-file", type=Path, required=True)
     from kptas.movie_route import freeze
     s = cmd("freeze", freeze, "freeze reviewed event frames into a linear movie", actions)
     s.add_argument("source", type=Path)

@@ -9,7 +9,7 @@ panel.innerHTML = `
   <div class="live-row">
     <button data-op="pause">Pause</button><button data-op="step">+1 frame</button>
     <button data-op="play">Play</button>
-    <label>Frame <input id="target" type="number" min="2"></label>
+    <label>Frame <input id="target" type="number" min="1"></label>
     <button data-op="seek">Seek</button>
   </div>
   <small></small><p id="live-sample"></p>
@@ -22,17 +22,52 @@ panel.innerHTML = `
     <button data-op="move">Move input</button>
   </div>
   <div class="live-row">
-    <button data-op="undo">Undo</button><select aria-label="Child branch"></select>
+    <label>Edit frame <input id="live-at" type="number" min="1" placeholder="Current"></label>
+    <button data-op="press">Press key</button><button data-op="release">Release key</button>
+  </div>
+  <div class="live-row">
+    <select id="pointer-mode" aria-label="Pointer mode"><option value="R">Relative</option><option value="A">Absolute</option></select>
+    <label>X <input id="pointer-x" type="number" value="0"></label>
+    <label>Y <input id="pointer-y" type="number" value="0"></label>
+    <button data-op="pointer">Set pointer</button>
+  </div>
+  <div class="live-row">
+    <button data-op="undo">Undo</button><select id="child" aria-label="Child branch"></select>
     <button data-op="redo">Redo</button>
   </div>
   <p>Pause and rewind before both taps. Only saved slots have frontend acknowledgements.
   Resume within five minutes or playback resumes automatically.</p>`;
 document.body.append(panel);
 const el = selector => panel.querySelector(selector);
-let directory, view, sending = false, timer;
+let directory, view, sending = false, timer, waitingFor = 0;
+const remoteToken = document.querySelector('#remote-token');
+async function remote(session, cmd) {
+  const response = await fetch(cmd ? '/command' : '/status', {
+    method: cmd ? 'POST' : 'GET',
+    headers: {Authorization:'Bearer ' + session.token, 'Content-Type':'application/json'},
+    body: cmd ? JSON.stringify(cmd) : undefined, credentials:'omit',
+    cache:'no-store', redirect:'error', signal:AbortSignal.timeout(5000)
+  });
+  if (response.status === 401) throw Error('Session token rejected.');
+  if (response.status === 409) throw Error('Position changed. Check the current branch before retrying.');
+  if (response.status === 503) throw Error('Waiting for the first libTAS frame.');
+  if (!response.ok) throw Error('Controller returned HTTP ' + response.status);
+  return response.json();
+}
 const showError = e => { el('output').textContent = e.message; };
 document.querySelector('#open-live').onclick = async () => {
   try {
+    waitingFor = 0;
+    if (remoteToken) {
+      const token = remoteToken.value.trim();
+      if (!token || location.protocol !== 'https:') throw Error('Enter a session token over HTTPS.');
+      directory = {token};
+      remoteToken.value = '';
+      view = null;
+      panel.showModal();
+      refresh();
+      return;
+    }
     if (!window.showDirectoryPicker) throw Error('Use a Chromium browser with directory access.');
     const folder = await window.showDirectoryPicker({mode:'readwrite'});
     if (folder.name !== 'control') throw Error('Choose the control subdirectory inside the live session.');
@@ -47,44 +82,59 @@ panel.onclose = () => { clearTimeout(timer); directory = null; };
 async function refresh() {
   const current = directory;
   try {
-    const file = await (await current.getFileHandle('status.json')).getFile();
-    if (file.size > 65536) throw Error('Oversized controller response');
-    const next = JSON.parse(await file.text());
+    let next;
+    if (current.token) {
+      next = await remote(current);
+    } else {
+      const file = await (await current.getFileHandle('status.json')).getFile();
+      if (file.size > 65536) throw Error('Oversized controller response');
+      next = JSON.parse(await file.text());
+    }
     if (current !== directory) return;
     view = next;
+    if (view.id >= waitingFor) waitingFor = 0;
     if (view.state === 'closed') {
       el('output').textContent = 'Session closed';
       return;
     }
-    el('output').textContent = view.error || 
+    el('output').textContent = view.error ||
       `Frame ${view.frame} / ${view.count-1} · ${view.state} · branch ${view.branch} · ${view.result}`;
-    el('small').textContent = (view.confirmations === 'acknowledged' ? 'Saved slots  ' : 'Requested slots  ') + Object.entries(view.slots).map(([i,n])=>i+' @ '+n).join('  ');
+    el('small').textContent = view.checked + ' matching K1 samples · ' + (view.confirmations === 'acknowledged' ? 'Saved slots  ' : 'Requested slots  ') + Object.entries(view.slots).map(([i,n])=>i+' @ '+n).join('  ');
     el('pre').textContent = view.rows.map(([n,hz,text]) =>
       (n === view.frame ? '▶ ' : '  ') + String(n).padStart(8) + '   ' + hz + ' Hz   ' + text).join('\n');
     const s = view.sample;
     el('#live-sample').textContent = s?.mapped
       ? 'K1 sample at '+s.frame+' · Reinitializing '+s.reinitializing+' · VSync '+s.vsync+
-        ' · Ambient words '+(s.ambient_available ? s.ambient0+' / '+s.ambient1 : 'unavailable')
+        ' · Ambient words '+(s.ambient_available ? s.ambient0+' / '+s.ambient1 : 'unavailable') +
+        (s.client ? ' · Module '+s.cmod+' · Player '+s.cpid : '') +
+        (s.server ? ' · Pause '+s.pause+' · MTM '+s.mtm : '')
       : 'No mapped K1 sample';
-    const select = el('select');
-    if (select.dataset.branch !== String(view.branch)) {
+    const select = el('#child');
+    if (select.dataset.branch !== JSON.stringify([view.branch,view.children])) {
       select.replaceChildren(...view.children.map(i=>new Option('Branch '+i, i)));
-      select.dataset.branch = view.branch;
+      select.dataset.branch = JSON.stringify([view.branch,view.children]);
     }
   } catch(e) { showError(e); }
   if (directory === current) timer = setTimeout(refresh, 120);
 }
 panel.querySelectorAll('[data-op]').forEach(button => button.onclick = async () => {
-  if (!view || sending || view.busy || view.state === 'closed') return;
+  if (!view || waitingFor || sending || view.busy || view.state === 'closed') return;
   sending = true;
   try {
     const cmd = {id:view.id+1, op:button.dataset.op, key:el('#live-key').value.trim(),
       length:el('#live-length').value, old:el('#old').value, new:el('#new').value, target:el('#target').value,
-      branch:el('select').value};
-    const handle = await directory.getFileHandle('command.json',{create:true});
-    const out = await handle.createWritable();
-    await out.write(JSON.stringify(cmd));
-    await out.close();
+      at:el('#live-at').value || view.frame, mode:el('#pointer-mode').value,
+      x:el('#pointer-x').value, y:el('#pointer-y').value, branch:el('#child').value};
+    if (new TextEncoder().encode(JSON.stringify(cmd)).length > 2048) throw Error("Command too large");
+    if (directory.token) {
+      await remote(directory, cmd);
+    } else {
+      const handle = await directory.getFileHandle('command.json',{create:true});
+      const out = await handle.createWritable();
+      await out.write(JSON.stringify(cmd));
+      await out.close();
+    }
+    waitingFor = cmd.id;
     view = null;
   } catch(e) { showError(e); }
   finally { sending = false; }

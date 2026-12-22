@@ -227,7 +227,7 @@ end)
 callback.onFrame(function()
     local n = movie.currentFrame()
     -- The quit request can cause another boundary after the last input.
-    if n >= {count if args.non_interactive else 2**53} then return end
+    if n >= {count if count else 2**53} then return end
     local sec, ns = movie.time()
     journal:write(string.format("%d\\t%d\\t%d\\t%d\\t%d\\n",
         n, sec, ns, movie.isDraw(), movie.status()))
@@ -543,7 +543,7 @@ def session_command(ctx, args):
             info["live"] = True
         from .libtas_evidence import identify, observer, seal_observations
         profile = identify(exe)
-        extra += observer(work, profile, count)
+        extra = observer(work, profile, count) + extra
         script.write_text(extra + session_script(work, args, count, plan), encoding="ascii")
         env = runtime_env(ctx, cfg, wine, work)
         settings(work, exe, base)
@@ -582,7 +582,7 @@ def session_command(ctx, args):
             raise TelosError("game template changed during staging")
         info["status"] = "running"
         save_manifest(work, info)
-        argv = [str(binary), "--non-interactive" if args.non_interactive else "--input-editor",
+        argv = [str(binary), "--non-interactive" if args.non_interactive or live else "--input-editor",
                 "--write" if recording else "--read", str(playback), "--lua", str(script)]
         if recording:
             for key, value in clock_values(clock, {}).items():
@@ -592,7 +592,7 @@ def session_command(ctx, args):
         argv.append(str(game))
         if live:
             editor = Editor(work, pin)
-            print(f"Connect Stasis to {editor.control} and start playback in libTAS", flush=True)
+            print(f"Connect Stasis to {editor.control} to control playback", flush=True)
             result = editor.run(argv, env, game.parent)
             info["selected_branch"] = editor.head
             info["history_sha256"] = digest(editor.branches / "history.json")
@@ -634,7 +634,10 @@ def session_command(ctx, args):
             raise TelosError("playback ended early or diverged from the movie frame sequence")
         if live:
             if (work/"live-failed").exists():
-                raise TelosError("libTAS did not accept a requested correction or rewind, see actions.tsv")
+                cause = (work/"live-failed").read_text().splitlines()[0]
+                raise TelosError(f"live session incomplete ({cause}), see actions.tsv")
+            if summary["last"] != count - 1:
+                raise TelosError("live playback exited early, recover the committed branch")
         if args.capture:
             info["media_sha256"] = capture_hashes(work)
             info["capture_sha256"] = digest(work / "capture.mkv")

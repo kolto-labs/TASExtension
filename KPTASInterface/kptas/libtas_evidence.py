@@ -11,7 +11,8 @@ from .supervisor import TelosError
 
 K1_TEXT = "7f3fba60ecc641347e38de046be047239dd8ccb463ffca5e45fe889dd56ba3d3"
 FIELDS = ("frame", "mapped", "reinitializing", "vsync", "lock_rate_bits",
-          "movie_rate_bits", "ambient_available", "ambient0", "ambient1")
+          "movie_rate_bits", "ambient_available", "ambient0", "ambient1",
+          "client", "server", "mm", "cmod", "cpid", "pause", "mtm")
 
 
 def identify(exe: Path):
@@ -34,7 +35,7 @@ def identify(exe: Path):
             continue
         image = data[offset:offset+min(raw, length)].ljust(length,b"\0")
         if hashlib.sha256(image).hexdigest() == K1_TEXT:
-            return {"build":"k1_gog_103", "text":K1_TEXT, "observer":1,
+            return {"build":"k1_gog_103", "text":K1_TEXT, "observer":2,
                     "sentinel":int.from_bytes(image[0x31f0:0x31f4],"little")}
     return None
 
@@ -42,12 +43,13 @@ def identify(exe: Path):
 def observer(work, profile, count):
     from .libtas_session import lua_path
     if not profile:
-        return ""
+        return "local k1sample = nil\n"
     return OBSERVE.replace("@PATH@",lua_path(work/"observations.tsv")).replace(
         "@WORD@",str(profile["sentinel"])).replace("@END@",str(count or 2**53))
 
 
 OBSERVE = r"""
+local k1sample = nil
 local observations = assert(io.open("@PATH@","w"))
 observations:setvbuf("line")
 local function field(ptr)
@@ -56,16 +58,28 @@ local function field(ptr)
 end
 callback.onFrame(function()
     local n = movie.currentFrame()
+    k1sample = nil
     if n >= @END@ then return end
     if memory.readu16(0x400000) ~= 0x5a4d or memory.readu32(0x4041f0) ~= @WORD@ then
-        observations:write(n,"\t0\t0\t0\t0\t0\t0\t0\t0\n")
+        observations:write(n,string.rep("\t0",15),"\n")
         return
     end
     local exo = field(0x7a39e0)
     local rng = field(field(exo+16))
     local available = rng >= 65536 and rng < 2147483388 and rng % 4 == 0
-    observations:write(table.concat({n,1,field(0x7a3a2c),field(0x78d438),field(0x7a3c64),
-        field(0x832904),available and 1 or 0,field(rng),field(rng+4)},"\t"),"\n")
+    local app = field(0x7a39fc)
+    local client = field(field(app+4)+4)
+    local server = field(field(app+8)+4)
+    local function member(base,offset)
+        if base < 65536 then return 0 end
+        return field(base+offset)
+    end
+    k1sample = {n,1,field(0x7a3a2c),field(0x78d438),field(0x7a3c64),
+        field(0x832904),available and 1 or 0,field(rng),field(rng+4),
+        client >= 65536 and 1 or 0,server >= 65536 and 1 or 0,
+        member(client,0x280) ~= 0 and 1 or 0,member(client,0x18) ~= 0 and 1 or 0,
+        member(client,0x20),member(server,0x10078)%256,member(server,0x10080)}
+    observations:write(table.concat(k1sample,"\t"),"\n")
 end)
 """
 
