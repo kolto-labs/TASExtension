@@ -373,17 +373,34 @@ def rewind_script(at, target, slot, receipt):
     # Quote the private path as Lua bytes, including non-ASCII or quotes in TMPDIR.
     encoded = "".join(f"\\{b:03}" for b in os.fsencode(receipt))
     return f"""local phase = 'before'
+local before,version,loads = 0,nil,nil
 callback.onFrame(function()
     local n = movie.currentFrame()
+    if phase == 'saved' and runtime.stateReceipt then
+        local id,frame,count = runtime.stateReceipt({slot})
+        if id <= before or frame ~= {target} then
+            phase = 'failed'
+            return
+        end
+        version,loads = id,count
+    end
     if phase == 'before' and n == {target} and movie.frameCount() > {at} then
         phase = 'saved'
+        if runtime.stateReceipt then before = runtime.stateReceipt({slot}) end
         runtime.saveState({slot})
     elseif phase == 'saved' and n == {at} then
         phase = 'loading'
         runtime.loadState({slot})
     elseif phase == 'loading' and n < {at} then
-        phase = 'done'
+        if runtime.stateReceipt then
+            local id,frame,count = runtime.stateReceipt({slot})
+            if id ~= version or frame ~= {target} or count ~= loads+1 then
+                phase = 'failed'
+                return
+            end
+        end
         if n == {target} or n == {target + 1} then
+            phase = 'done' 
             local result = assert(io.open("{encoded}", "w"))
             result:write(tostring(n))
             result:close()

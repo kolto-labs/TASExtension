@@ -1,0 +1,99 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+
+--- a/src/program/SaveStateList.h
++++ b/src/program/SaveStateList.h
+@@ -30,6 +30,15 @@
+ 
+ namespace SaveStateList {
+     
++    // Frontend operations only. A load acknowledgement is issued after
++    // the game has supplied its restored clock and frame number.
++    struct Receipt {
++        uint64_t generation;
++        uint64_t frame;
++        uint64_t loads;
++    };
++    Receipt receipt(int id);
++
+     /* Init savestates and movies */
+     void init(Context* context);
+ 
+--- a/src/program/SaveStateList.cpp
++++ b/src/program/SaveStateList.cpp
+@@ -29,6 +29,14 @@
+ 
+ /* Array of savestates */
+ static SaveState states[NB_STATES];
++static SaveStateList::Receipt receipts[NB_STATES] = {};
++static uint64_t generation = 0;
++
++SaveStateList::Receipt SaveStateList::receipt(int id)
++{
++    if (id < 1 || id >= NB_STATES) return {};
++    return receipts[id];
++}
+ 
+ /* Id of last loaded or saved savestate */
+ static int last_state_id;
+@@ -39,6 +47,7 @@
+ void SaveStateList::init(Context* context)
+ {
+     for (int i = 0; i < NB_STATES; i++) {
++        receipts[i] = {};
+         states[i].init(context, i);
+     }
+     
+@@ -91,9 +100,11 @@
+ int SaveStateList::save(int id, Context* context, const MovieFile& movie)
+ {
+     SaveState& ss = get(id);
++    receipts[(&ss - states)] = {};
+     int message = ss.save(context, movie);
+     
+     if (message == MSGB_SAVING_SUCCEEDED) {
++        receipts[&ss - states] = {++generation, context->framecount, 0};
+         /* Update root savestate */
+         old_root_framecount = rootStateFramecount();        
+         
+@@ -133,6 +144,11 @@
+     int message = ss.postLoad(context, movie, branch, inputEditor);
+     
+     if (message == MSGB_LOADING_SUCCEEDED) {
++        auto& saved = receipts[&ss - states];
++        if (saved.generation && saved.frame == context->framecount)
++            ++saved.loads;
++        else
++            saved = {};
+         /* Update root savestate */
+         old_root_framecount = rootStateFramecount();
+         last_state_id = id;
+--- a/src/program/lua/Runtime.cpp
++++ b/src/program/lua/Runtime.cpp
+@@ -18,6 +18,7 @@
+  */
+ 
+ #include "Runtime.h"
++#include "../SaveStateList.h"
+ 
+ #include "Context.h"
+ 
+@@ -30,9 +31,19 @@
+ 
+ static Context* context;
+ 
++static int stateReceipt(lua_State* L)
++{
++    const auto r = SaveStateList::receipt(static_cast<int>(luaL_checkinteger(L, 1)));
++    lua_pushinteger(L, static_cast<lua_Integer>(r.generation));
++    lua_pushinteger(L, static_cast<lua_Integer>(r.frame));
++    lua_pushinteger(L, static_cast<lua_Integer>(r.loads));
++    return 3;
++}
++
+ /* List of functions to register */
+ static const luaL_Reg runtime_functions[] =
+ {
++    { "stateReceipt", stateReceipt},
+     { "saveState", Lua::Runtime::saveState},
+     { "loadState", Lua::Runtime::loadState},
+     { "loadBranch", Lua::Runtime::loadBranch},

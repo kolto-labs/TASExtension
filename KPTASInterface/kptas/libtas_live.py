@@ -1,5 +1,6 @@
 """Single-writer live movie editor. Only control/ is shared with the browser."""
 import io
+import hashlib
 import json
 import os
 import shutil
@@ -19,18 +20,51 @@ def atomic(path, data):
     tmp.replace(path)
 
 
-def controller_script(work, interval, count):
+def recover_branch(folder, selector):
+    """Resolve only committed history. Never follow a path supplied by a manifest."""
+    from .libtas_session import digest, read_manifest
+    if folder is None or not folder.is_dir():
+        raise TelosError("--recover needs a session directory as source")
+    manifest = read_manifest(folder)
+    branches = folder / "branches"
+    index = branches / "history.json"
+    if not manifest.get("live") or branches.is_symlink() or index.is_symlink():
+        raise TelosError("expected a live session with local history")
+    try:
+        raw = index.read_bytes()
+        if manifest.get("history_sha256") and hashlib.sha256(raw).hexdigest() != manifest["history_sha256"]:
+            raise TelosError("committed branch history changed")
+        history = json.loads(raw)
+        if not history.get("pin") or history["pin"] != manifest["pin"]:
+            raise TelosError("branch environment differs from the session")
+        number = history["head"] if selector == "head" else int(selector)
+        entries = history["history"]
+        if type(number) is not int or not 0 <= number < len(entries):
+            raise ValueError("unknown branch")
+        entry = entries[number]
+        path = branches / f"{number}.ltm"
+        if path.is_symlink() or entry["movie"] != path.name or digest(path) != entry["sha256"]:
+            raise TelosError("committed branch movie changed")
+        return path, dict(branch=number, history_sha256=hashlib.sha256(raw).hexdigest(),
+                          movie_sha256=entry["sha256"], pin=history["pin"])
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise TelosError("invalid committed branch or history") from exc
+
+
+def controller_script(work, interval, count, target=None):
     from .libtas_session import lua_path
     return (LIVE.replace("@DIR@", lua_path(work)).replace("@EVERY@", str(interval))
-            .replace("@END@", str(count)))
+            .replace("@END@", str(count)).replace("@TARGET@", str(target or 0)))
 
 
 # libTAS 1.4.8 calls onFrame before reading hotkeys and before onInput.
 # A hold here is independent of the frontend's play/pause toggle.
 LIVE = r"""
 local root = "@DIR@/"
-local seq, held, stopAt, pending = 0, true, nil, nil
+local seq, held, stopAt, pending = 0, @TARGET@ == 0, @TARGET@, nil
 local slots, edits, generation = {}, {}, 0
+local receipt = runtime.stateReceipt
+local saving, versions, loadSlot, loadCount = nil, {}, nil, nil
 local log = assert(io.open(root.."actions.tsv","w"))
 log:setvbuf("line")
 local result, previous = "ready", -1
@@ -42,6 +76,7 @@ end
 local function publish(n)
     local out = assert(io.open(root.."position.tmp","w"))
     out:write(seq," ",n," ",held and "held" or "playing"," ",result)
+    out:write(receipt and " acknowledged" or " provisional")
     for i=1,10 do
         if slots[i] then out:write(" ",i,":",slots[i]) end
     end
@@ -50,11 +85,29 @@ local function publish(n)
 end
 callback.onFrame(function()
     local n = movie.currentFrame()
+    if saving then
+        local version,at = receipt(saving.slot)
+        if version > saving.old and at == saving.frame then
+            slots[saving.slot], versions[saving.slot] = at, version
+            log:write("saved\t",version,"\t",saving.slot,"\t",at,"\n")
+        else
+            log:write("save_failed\t",saving.slot,"\t",saving.frame,"\n")
+            result = "save_failed"
+        end
+        saving = nil
+    end
     if pending then
-        if n == pending or n == pending+1 then
+        local matched = true
+        if receipt then
+            local version,at,loads = receipt(loadSlot)
+            matched = version == versions[loadSlot] and at == pending and loads == loadCount+1
+            log:write("load_receipt\t",version,"\t",loadSlot,"\t",at,"\t",loads,"\n")
+        end
+        if matched and (n == pending or n == pending+1) then
             result = "returned"
             log:write("return\t",n,"\n")
         else
+            slots[loadSlot] = nil
             fail(n,"load_failed")
             result, held, stopAt = "load_failed", true, nil
         end
@@ -63,7 +116,13 @@ callback.onFrame(function()
         held, slots, result = true, {}, "external_rewind"
     end
     previous = n
-    if stopAt and n >= stopAt then held, stopAt = true, nil end
+    if stopAt and n >= stopAt then
+        if stopAt > 0 and n ~= stopAt then
+            fail(n,"target_missed")
+            result = "target_missed"
+        end
+        held, stopAt = true, nil
+    end
     if n >= @END@ then return end
     publish(n)
     local idle = 0
@@ -78,8 +137,16 @@ callback.onFrame(function()
                 if op == 1 then held,stopAt = true,nil
                 elseif op == 2 then held,stopAt = false,nil
                 elseif op == 3 then held,stopAt = false,n+1
+                elseif op == 4 and b > n then
+                    held,stopAt,result = false,b,"advancing"
                 elseif op == 4 then
+                    if receipt then
+                        local version,at,loads = receipt(a)
+                        if version ~= versions[a] or at ~= slots[a] then slots[a] = nil end
+                        loadCount = loads
+                    end
                     if slots[a] and slots[a]+1 <= b and b < n then
+                        loadSlot = a
                         pending,stopAt,held,result = slots[a],b,false,"loading"
                         runtime.loadState(a)
                     else result = "invalid_slot" end
@@ -115,7 +182,12 @@ callback.onFrame(function()
     if not pending and (n == 1 or (n > 1 and n % @EVERY@ == 0)) then
         generation = generation+1
         local slot = (generation-1)%10+1
-        slots[slot] = n
+        if receipt then
+            slots[slot], versions[slot] = nil, nil
+            saving = {slot=slot,frame=n,old=receipt(slot)}
+        else
+            slots[slot] = n
+        end
         runtime.saveState(slot)
         log:write("request\t",generation,"\t",slot,"\t",n,"\n")
     end
@@ -205,9 +277,13 @@ class Editor:
             raise ValueError("pause first")
         if code == 4:
             target = int(req["target"])
+            if target == n or not 1 <= target < self.count:
+                raise ValueError("choose a different playable frame")
             eligible = [(at, slot) for slot, at in slots.items() if at+1 <= target < n]
+            if target > n:
+                eligible = [(0,0)]
             if not eligible:
-                raise ValueError("no earlier checkpoint available, replay from boot")
+                raise ValueError("no earlier slot, use --recover head --live --pause-at with this session")
             args = [max(eligible)[1], target, 0]
         if code == 5:
             if op == "move":
@@ -252,7 +328,7 @@ class Editor:
         pos = self.work / "position"
         if not pos.exists():
             return
-        ack, frame, state, result, *marks = pos.read_text().split()
+        ack, frame, state, result, confirmations, *marks = pos.read_text().split()
         n = int(frame)
         slots = {int(s):int(t) for s,t in (m.split(":") for m in marks)}
         if int(ack) == self.seq:
@@ -272,6 +348,7 @@ class Editor:
                 except (TypeError, KeyError, ValueError, TelosError) as exc:
                     self.error = str(exc)
         view = dict(frame=n, count=self.count, state=state, result=result, slots=slots,
+                    confirmations=confirmations,
                     id=self.request, busy=int(ack)!=self.seq, error=self.error,
                     branch=self.head, rows=self.window(min(n,self.count-1)),
                     children=[i for i,item in enumerate(self.history) if item.get("parent")==self.head])

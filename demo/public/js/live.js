@@ -10,7 +10,7 @@ panel.innerHTML = `
     <button data-op="pause">Pause</button><button data-op="step">+1 frame</button>
     <button data-op="play">Play</button>
     <label>Frame <input id="target" type="number" min="2"></label>
-    <button data-op="seek">Rewind</button>
+    <button data-op="seek">Seek</button>
   </div>
   <small></small><p id="live-sample"></p>
   <pre></pre>
@@ -25,7 +25,7 @@ panel.innerHTML = `
     <button data-op="undo">Undo</button><select aria-label="Child branch"></select>
     <button data-op="redo">Redo</button>
   </div>
-  <p>Pause and rewind before both taps. Slot requests are provisional.
+  <p>Pause and rewind before both taps. Only saved slots have frontend acknowledgements.
   Resume within five minutes or playback resumes automatically.</p>`;
 document.body.append(panel);
 const el = selector => panel.querySelector(selector);
@@ -58,7 +58,7 @@ async function refresh() {
     }
     el('output').textContent = view.error || 
       `Frame ${view.frame} / ${view.count-1} · ${view.state} · branch ${view.branch} · ${view.result}`;
-    el('small').textContent = 'Requested slots  ' + Object.entries(view.slots).map(([i,n])=>i+' @ '+n).join('  ');
+    el('small').textContent = (view.confirmations === 'acknowledged' ? 'Saved slots  ' : 'Requested slots  ') + Object.entries(view.slots).map(([i,n])=>i+' @ '+n).join('  ');
     el('pre').textContent = view.rows.map(([n,hz,text]) =>
       (n === view.frame ? '▶ ' : '  ') + String(n).padStart(8) + '   ' + hz + ' Hz   ' + text).join('\n');
     const s = view.sample;

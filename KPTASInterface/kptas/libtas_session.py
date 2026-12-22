@@ -439,11 +439,17 @@ def session_command(ctx, args):
     if args.action == "compare":
         return compare_runs(args.left, args.right)
     source = args.source
+    recovery = None
+    if args.recover is not None:
+        if args.start or args.retime:
+            raise TelosError("recover the committed movie before creating an additional branch")
+        from .libtas_live import recover_branch
+        source, recovery = recover_branch(source, args.recover)
     recording = source is None
     live = args.live
     if args.capture and (live or args.rewind or args.checkpoint_every is not None):
         raise TelosError("libTAS disables savestates while encoding. Capture the finished movie in a fresh run")
-    if live and (recording or args.non_interactive or args.start or args.rewind or args.retime or args.pause_at is not None):
+    if live and (recording or args.non_interactive or args.start or args.rewind or args.retime):
         raise TelosError("--live needs a playback source without other positioning options")
     if recording and (args.non_interactive or args.start):
         raise TelosError("a new recording needs an interactive session without a parent")
@@ -529,7 +535,11 @@ def session_command(ctx, args):
             if interval < 1:
                 raise TelosError("checkpoint interval must be positive")
             args.checkpoint_every = None
-            extra = controller_script(work, interval, count)
+            if args.pause_at is not None and not 1 <= args.pause_at < count:
+                raise TelosError("replay target must be a playable movie frame")
+            info["replay_target"] = args.pause_at
+            extra = controller_script(work, interval, count, args.pause_at)
+            args.pause_at = None
             info["live"] = True
         from .libtas_evidence import identify, observer, seal_observations
         profile = identify(exe)
@@ -543,6 +553,10 @@ def session_command(ctx, args):
                "game_tree": tree_digest(exe.parent), "prefix": tree_digest(template) if template else "new",
                "fps": base, "game": exe.name, "settings": tree_digest(work / "config")}
         if not recording:
+            if recovery:
+                if pin != recovery.pop("pin") or info["source_sha256"] != recovery["movie_sha256"]:
+                    raise TelosError("recovery needs the original movie and matching game, tools and template")
+                info["recovered_from"] = recovery
             if source.is_dir() and read_manifest(source).get("pin") != pin:
                 raise TelosError("session environment changed. Supply the .ltm directly to start a separate run")
             if args.start:
