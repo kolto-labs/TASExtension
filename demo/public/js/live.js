@@ -9,6 +9,7 @@ panel.innerHTML = `
   <div class="live-row">
     <button data-op="pause">Pause</button><button data-op="step">+1 frame</button>
     <button data-op="play">Play</button>
+    <button data-op="stop" disabled>Stop take</button>
     <label>Frame <input id="target" type="number" min="1"></label>
     <button data-op="seek">Seek</button>
   </div>
@@ -20,6 +21,7 @@ panel.innerHTML = `
     <label>To <input id="new" type="number" min="1"></label>
     <label>Length <input id="live-length" type="number" min="1" value="1"></label>
     <button data-op="move">Move input</button>
+    <button data-op="record" title="Add this key to one frame during playback">Record tap</button>
   </div>
   <div class="live-row">
     <label>Edit frame <input id="live-at" type="number" min="1" placeholder="Current"></label>
@@ -30,6 +32,8 @@ panel.innerHTML = `
     <label>X <input id="pointer-x" type="number" value="0"></label>
     <label>Y <input id="pointer-y" type="number" value="0"></label>
     <button data-op="pointer">Set pointer</button>
+    <label>Wheel <input id="wheel" type="number" value="0"></label>
+    <button data-op="wheel" disabled>Set wheel</button>
   </div>
   <div class="live-row">
     <button data-op="undo">Undo</button><select id="child" aria-label="Child branch"></select>
@@ -93,13 +97,20 @@ async function refresh() {
     if (current !== directory) return;
     view = next;
     if (view.id >= waitingFor) waitingFor = 0;
+    if (view.state === 'rebooting') {
+      el('output').textContent = 'No compatible slot. Replaying from boot to frame '+view.target;
+      timer = setTimeout(refresh,500);
+      return;
+    }
     if (view.state === 'closed') {
       el('output').textContent = 'Session closed';
       return;
     }
     el('output').textContent = view.error ||
-      `Frame ${view.frame} / ${view.count-1} · ${view.state} · branch ${view.branch} · ${view.result}`;
-    el('small').textContent = view.checked + ' matching K1 samples · ' + (view.confirmations === 'acknowledged' ? 'Saved slots  ' : 'Requested slots  ') + Object.entries(view.slots).map(([i,n])=>i+' @ '+n).join('  ');
+      `Boot ${view.boot} · Frame ${view.frame} / ${view.count-1} · ${view.state} · branch ${view.branch} · ${view.result}`;
+    el('[data-op="stop"]').disabled = !view.stop;
+    el('[data-op="wheel"]').disabled = !view.wheel;
+    el('small').textContent = 'File generation '+view.generation+' · '+view.checked + ' matching K1 samples · ' + (view.confirmations === 'acknowledged' ? 'Saved slots  ' : 'Requested slots  ') + Object.entries(view.slots).map(([i,n])=>i+' @ '+n).join('  ');
     el('pre').textContent = view.rows.map(([n,hz,text]) =>
       (n === view.frame ? '▶ ' : '  ') + String(n).padStart(8) + '   ' + hz + ' Hz   ' + text).join('\n');
     const s = view.sample;
@@ -124,7 +135,7 @@ panel.querySelectorAll('[data-op]').forEach(button => button.onclick = async () 
     const cmd = {id:view.id+1, op:button.dataset.op, key:el('#live-key').value.trim(),
       length:el('#live-length').value, old:el('#old').value, new:el('#new').value, target:el('#target').value,
       at:el('#live-at').value || view.frame, mode:el('#pointer-mode').value,
-      x:el('#pointer-x').value, y:el('#pointer-y').value, branch:el('#child').value};
+      wheel:el('#wheel').value, x:el('#pointer-x').value, y:el('#pointer-y').value, branch:el('#child').value};
     if (new TextEncoder().encode(JSON.stringify(cmd)).length > 2048) throw Error("Command too large");
     if (directory.token) {
       await remote(directory, cmd);

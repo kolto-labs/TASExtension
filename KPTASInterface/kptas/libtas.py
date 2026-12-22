@@ -437,8 +437,8 @@ def command(ctx, args):
         from .libtas_session import session_command
         return session_command(ctx, args)
     if args.action in ("move", "correct", "import") and args.source.is_dir():
-        from .libtas_session import source_movie
-        args.source = source_movie(args.source)
+        from .libtas_session import selected_session, source_movie
+        args.source = source_movie(selected_session(args.source))
     if args.action == "move":
         n = move_key(args.source, args.out, args.key, args.at, args.to, args.count)
     elif args.action == "correct":

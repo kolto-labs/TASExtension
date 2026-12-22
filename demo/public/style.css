@@ -394,3 +394,8 @@ dialog::backdrop { background: rgba(5, 7, 10, 0.7); }
 .remote-login { width: min(420px,90vw); margin: 15vh auto; padding: 24px; background: #0b141c; border-radius: 12px; border: 1px solid #395260; }
 .remote-login p { margin: 12px 0 20px; }
 .remote-login input { display:block; width:100%; margin:6px 0 14px; }
+#route-panel { width: min(94vw, 960px); max-height: 92vh; background: #111b22; color: #e0eff3; border: 1px solid #496779; padding: 16px; }
+#route-panel::backdrop { background: #03090edb; }
+#route-panel video { width: 100%; height: min(49vh, 540px); background: #000; margin: 10px 0; }
+#route-panel input[type=range] { width: 100%; margin: 10px 0; }
+#route-panel pre { overflow: auto; max-height: 20vh; color: #b5eddd; }

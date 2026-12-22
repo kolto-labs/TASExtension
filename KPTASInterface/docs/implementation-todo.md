@@ -8,16 +8,44 @@ This queue starts from f0b28e4. All boxes are open. A box means the complete out
 
 See [live editing and limitations](live.md). The original audit describes f0b28e4. The following changes are source work only. Boxes below represent complete outcomes, including evidence where required.
 
-| Items | Implemented since the audit | Remaining work |
+See [movie evidence and recovery](movie-evidence.md) for the managed workflow. The table records source changes and the remaining limits for each item. All runtime, build and runner checks are deferred.
+
+| Item | Source in this branch | Remaining limit |
 |---|---|---|
-| 01–03 | Paired native checkout command and wire version guard. Managed libTAS owns movie input, slots and time. Event projection records score spans. | Shared game gate and input poll trace across native and movie paths. |
-| 04–08 | Corrected input encoding, digest widths, event objects, early clock, capture order, operation flags and wait reporting. Added capture sweeps, capacity checks and stricter configuration. Restricted unqualified receipts and raw restores. Wire v3 negotiates capture, ring and lock settings and checks journal continuity. | Broader feature negotiation, per-setting enforcement, fully paired SimGame transport and full module admission. |
-| 09–12 | Staged tree check, prefix and wineserver fingerprints, private control directory, indexed frame window, range moves, user-resolved syncs and expectations, token-authenticated HTTPS control and single-frame key, button and pointer edits. | Game-side input consumption and automatic event detection. |
-| 13–17 | Explicit projected restart, single-process rewind, provisional slot ledger, immutable branch movies, undo/redo and selected-head export, optional libTAS frontend receipt patch and manual boot recovery of a committed head. | Actual process outcome supervision, game-side restore evidence, automatic boot fallback, sparse movie rewrite, crash recovery UI and long capture review. |
-| 18–22 | GOG K1 client/server and ambient samples, bounded pre-edit rewind comparison, load completion object, expected-root comparison and wire limits. | Load polling, worker scheduling, complete event and watch family, gameplay observers and remaining unsupported native verbs. |
-| 23–27 | Periodic sweep request, final save manifests, refusal of unsafe restore claims and lab-only raw page restoration. | Complete file overlays, virtual objects, admission, independent sweeps, continuation, driver, audio and movie state restoration. |
-| 28–30 | Comparison of sampled fields and final game files, host-bound native pins, stricter judge and hands-off handling, encoded OSD request. | Independent game judge, complete runtime provenance, measured video timing, human review and full hands-off evidence. |
-| 31–34 | Build-scoped observer, installer browser data, draft video transcription with manual review metadata. | Runner-reviewed routes, portable profile implementation, Steam/K2 instrumentation, Windows delivery and review of inferred input. |
+| 01 | Separate paired product launcher, wire v3 and poll schema identity, M1 and M2 clients. | Other product revisions require their own checkout and DLL. |
+| 02 | libTAS owns movie, time and slots. Supervisor owns evidence and branch edits. Hands-off is separate. | No game tier qualification. |
+| 03 | Versioned score spans, visit numbers, frontend observations, branch IDs, projected epochs and media index. | No exact gate, poll and PTS join. |
+| 04 | Both milestone clients negotiate before start, M1 drains a journal ring. | Native file pin admission and full capability parity. |
+| 05 | Shared M1 input conversion, tick and digest checks, bounded native poll sequence with loss rejection. | Movie and native input observation remain separate. |
+| 06 | Unknown input digest remains absent. Restore batches are separate and waits reject unsupported signals. | Native report still aggregates some verbs across a batch. |
+| 07 | Movie requested, resolved and applied settings and source provenance. | Null means application unknown. Native settings coverage remains partial. |
+| 08 | SimGame file adapter handles plan, root, stats and continuation identity. | Simulator only. No shim wire emulation. |
+| 09 | CPU, environment, mappings, module samples, prefix, game and file manifests. | No complete dependency or driver census. |
+| 10 | Local and HTTPS controller including Stop take, Record tap and boot fallback. | No continuous browser recording or game video stream. |
+| 11 | Key and button state, pointer, wheel, input readback and focus flag journal. | No general transforms, live focus editing or full game-side consumption. |
+| 12 | Frozen directories run directly, with source spans and ordered event resolution. | Save-start orchestration and arbitrary score verbs. |
+| 13 | Frontend patch logs child start, restart and wait status. Scripted restart rows remain explicit. | No reliable cancellation classification or arbitrary Alt+F4 recovery. |
+| 14 | Slot ledger, prefix checks, generation invalidation and fresh replay when no compatible slot exists. | File monitor races and external resources preclude full eligibility. |
+| 15 | Single-frame, range, undo, redo and live tap workflow. | Real missed-Enter demonstration and sustained punch-in. |
+| 16 | Committed immutable movies, prefix lineage comparison, recovery and linked history across boots. | Boot interruption and power loss qualification. |
+| 17 | Chunked long-route import for review and indexed live windows. | Full movie recompression on edits remains. |
+| 18 | Separate native ordered device reads and movie input visits. | No shared engine-gate trace under libTAS. |
+| 19 | Profile-defined event predicates with debounce, ordered session resolution and process events. | Validated predicates for individual builds, blocking loads and event-relative UI. |
+| 20 | Existing virtual clock and slot scheduling, feature refusals and wait diagnostics. | Complete clock-provider, timer, TLS and worker coverage. |
+| 21 | Field-specific comparison, optional read-only chains, nearby milestones and score location. | Full party, RNG, animation and engine state. |
+| 22 | Bounded native watches, hit holds, subscriptions, error pushes and unsupported replies. | Broader events, snapshots, HUD, file operations and semantic coverage. |
+| 23 | Restore page preflight and full registered-region sweep at keyframes. | Excluded memory and external process state. |
+| 24 | File generations, rename cookies, metadata snapshots and clean-boot boundary. | Open file and registry restoration and pending I/O. |
+| 25 | Separate restore transaction flag, digest checks and audit before keyframe close. | Recovery and budget behavior under fault and pressure. |
+| 26 | Two-pass page admission, rehash and halt on failed restore in lab. | Full resource admission and game continuation. |
+| 27 | Encoded audio and video evidence with file boundaries. | GL, Miles and Bink state reconciliation remains open. |
+| 28 | Two clean capture launches, lineage and environment checks, per-stream comparisons and retained failures. | Independent game roots, complete module proof and qualified masks. |
+| 29 | Separate Wine loader trace, builtin selection and marker image hashes. | Complete clean module identity and manual review. |
+| 30 | OSD, timing index, duplicate image and discontinuity counts, route viewer and MP4 clips. | Exact video alignment, correction take recording and review. |
+| 31 | Runner worksheets and capture-bound review records for eight scenarios. | Real runner observations and reusable route inputs. |
+| 32 | Host census and profile comparison. | Cross-machine qualification, Windows delivery and reference math. |
+| 33 | Exact executable and sentinel admission for custom observer profiles. | Independent Steam and K2 layouts, bindings, hook tables and coexistence. |
+| 34 | Overlay provenance, timing, candidate intervals and per-edge review decisions. | Actual footage review. Optional search remains deferred. |
 
 ## P0 · Establish one execution path and remove misleading success signals
 

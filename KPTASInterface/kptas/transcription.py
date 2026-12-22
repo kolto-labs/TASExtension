@@ -97,6 +97,48 @@ def transcribe(ctx, args):
             for proc in (pixels,pts):
                 if proc.poll() is None:
                     proc.terminate()
+    provenance.update(game=args.game,frames=frames,edges_sha256=digest(target/"edges.jsonl"))
+    (target/"source.json").write_text(json.dumps(provenance,indent=2))
     (target/"partial.score").rename(target/"draft.score")
     print(f"{frames} video frames. Review draft.score and edges.jsonl before editing the movie.")
+    return 0
+
+
+def approve_draft(ctx,args):
+    """Rebuild the edited candidate stream only after explicit review of every row."""
+    root=args.source
+    source=json.loads((root/"source.json").read_text())
+    if digest(root/"edges.jsonl")!=source.get("edges_sha256"):
+        raise TelosError("inferred edges changed, edit decisions separately")
+    if not args.reviewer.strip():
+        raise TelosError("provide the human reviewer")
+    output=args.out
+    output.mkdir(mode=0o700,parents=True,exist_ok=False)
+    from itertools import zip_longest
+    with (root/"edges.jsonl").open() as original,args.decisions.open() as decisions, \
+            (output/"partial.score").open("x") as f:
+        f.write(f"#!score v1 game={source['game']} hz=60 start=boot\n# Human-reviewed overlay reconstruction\n1 .\n")
+        previous,cursor=None,1
+        for i,(a,b) in enumerate(zip_longest(original,decisions),1):
+            if not a or not b:
+                raise TelosError("one decision per inferred row is required")
+            edge,decision=json.loads(a),json.loads(b)
+            lo,hi=edge["candidate_frames"]
+            at,note=decision.get("frame"),decision.get("note")
+            if (decision.get("original")!=edge["frame"] or type(at)!=int
+                    or not max(cursor+int(i>1),lo)<=at<=min(hi,source["frames"])
+                    or (i==1 and at!=1) or not isinstance(note,str) or not note.strip()
+                    or (note!="." and not set(note.split())<=source["layout"].keys())):
+                raise TelosError(f"invalid overlay review decision {i}")
+            if previous is not None:
+                f.write(f"{at-cursor} {previous}\n")
+            previous,cursor=" ".join(note.split()),at
+        if previous is None:
+            raise TelosError("no reviewed controls")
+        f.write(f"{source['frames']+1-cursor} {previous}\n")
+    compiled=ctx.compile(str(output/"partial.score"))
+    (output/"partial.score").rename(output/"reviewed.score")
+    record=dict(reviewer=args.reviewer,score=compiled.sha256,decisions=digest(args.decisions),
+                source=source,provenance="human-reviewed video inference",original_movie=False)
+    (output/"review.json").write_text(json.dumps(record,indent=2))
     return 0

@@ -102,7 +102,7 @@ def handler(control, token):
                     return self.reply(413)
                 cmd = json.loads(self.rfile.read(size))
                 if (not isinstance(cmd,dict) or type(cmd.get("id")) is not int
-                        or cmd.get("op") not in ("pause","play","step","seek","move","undo","redo","pointer","press","release")
+                        or cmd.get("op") not in ("pause","play","step","seek","move","undo","redo","pointer","press","release","wheel","stop","record")
                         or not all(type(v) in (str,int) for v in cmd.values())):
                     return self.reply(400)
                 data = json.dumps(cmd)
@@ -144,6 +144,12 @@ def serve(ctx, args):
         print(f"Stasis HTTPS controller on {args.bind} port {server.server_port}. "
               f"Private session token saved in {args.token_file}",flush=True)
         server.timeout = 1
-        while read_manifest(session).get("status") == "running":
+        while True:
+            try:
+                if read_control(control/"status.json",65536).get("state")=="closed":
+                    break
+            except FileNotFoundError:
+                if read_manifest(session).get("status")!="running":
+                    break
             server.handle_request()
     return 0

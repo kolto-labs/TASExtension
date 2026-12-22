@@ -1,5 +1,5 @@
 # KotOR under Wine with libTAS
-See the [Stasis live controller](live.md) for local or HTTPS editing, branch recovery, optional slot receipts, reviewed event timings and overlay transcription.
+See [movie evidence and recovery](movie-evidence.md) for the patched frontend, file tracking and two-boot comparison. See the [Stasis live controller](live.md) for local or HTTPS editing, branch recovery, optional slot receipts, reviewed event timings and overlay transcription.
 
 Telos stages a game copy, starts [libTAS 1.4.8](https://github.com/clementgallet/libTAS/releases/tag/v1.4.8) with the Windows executable, and supplies a Lua script to its frontend. libTAS controls Wine, inputs, the virtual clock, frame advance and savestates. The frontend keeps the frame log and correction progress across a game restore. This path leaves the game's code and RNG alone.
 

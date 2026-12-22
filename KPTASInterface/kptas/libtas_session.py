@@ -32,7 +32,9 @@ def tree_digest(folder):
         for name in sorted(dirs + files):
             p = Path(root) / name
             if p.is_symlink():
-                value = "link:" + os.readlink(p)
+                link = Path(os.readlink(p))
+                value = ("internal:" + str(link.relative_to(folder)) if link.is_relative_to(folder)
+                         else "link:" + str(link))
             elif p.is_file():
                 value = digest(p)
             elif p.is_dir():
@@ -92,7 +94,7 @@ def runtime_env(ctx, cfg, wine, work=None):
                LP_NUM_THREADS="1", WINEDLLOVERRIDES="dinput8=b;mscoree,mshtml=")
     if cfg["game"]["display"] != "auto":
         env["DISPLAY"] = cfg["game"]["display"]
-    for key in ("KPTAS_PORT", "KPTAS_SESSION", "KPTAS_CLOCK"):
+    for key in ("KPTAS_PORT", "KPTAS_SESSION", "KPTAS_CLOCK", "KPTAS_EPOCH_LOG","LD_PRELOAD","LD_AUDIT"):
         env.pop(key, None)
     prefix = cfg["game"]["wineprefix"]
     if prefix:
@@ -210,7 +212,11 @@ local every, pauseAt = {interval or 0}, {pause or -1}
 local previous, slot, visits = -1, 0, 0
 local keys, buttons = {{{symbols}}}, {{"lmb","mmb","rmb"}}
 local lastInput = ""
+local frontend = assert(io.open("{lua_path(work / 'frontend.tsv')}","w"))
+frontend:setvbuf("line")
+local visit = 0
 callback.onInput(function(){correction}
+    if movie.currentFrame() >= {count if count else 2**53} then return end
     local held = {{}}
     for _, key in ipairs(keys) do
         if input.getKey(key[1]) ~= 0 then table.insert(held, key[2]) end
@@ -222,12 +228,19 @@ callback.onInput(function(){correction}
     if mode == 0 or x ~= 0 or y ~= 0 then
         table.insert(held, string.format("%s%d,%d", mode == 0 and "m@" or "md", x, y))
     end
-    lastInput = string.format("F%d  %s", movie.currentFrame(), table.concat(held, " "))
+    local wheel = input.wheel and input.wheel() or "?"
+    if wheel ~= "?" and wheel ~= 0 then table.insert(held,string.format("wh%+d",wheel)) end
+    local note = #held > 0 and table.concat(held," ") or "."
+    frontend:write(visit,"\\t",movie.currentFrame(),"\\t",activeBranch or 0,"\\t",
+        runtime.gamePid and runtime.gamePid() or "?","\\t",input.getFlag(5),"\\t",
+        input.getFlag(0),"\\t",wheel,"\\t",note,"\\n")
+    lastInput = string.format("B%d F%d  %s", activeBranch or 0, movie.currentFrame(), note)
 end)
 callback.onFrame(function()
     local n = movie.currentFrame()
     -- The quit request can cause another boundary after the last input.
     if n >= {count if count else 2**53} then return end
+    visit = visit + 1
     local sec, ns = movie.time()
     journal:write(string.format("%d\\t%d\\t%d\\t%d\\t%d\\n",
         n, sec, ns, movie.isDraw(), movie.status()))
@@ -267,10 +280,24 @@ def read_manifest(work):
     return info
 
 
+def selected_session(path):
+    pointer=path/"latest-boot.json"
+    if not pointer.is_file():
+        return path
+    latest=json.loads(pointer.read_text())
+    number=latest["number"]
+    if type(number)!=int or number<1 or (path/"boots").is_symlink():
+        raise TelosError("invalid fallback session pointer")
+    child=path/"boots"/str(number)
+    if child.is_symlink() or digest(child/"run.json")!=latest["manifest"]:
+        raise TelosError("boot fallback manifest changed")
+    return child
+
+
 def source_movie(path):
     if path.is_dir():
         info = read_manifest(path)
-        if info.get("status") != "finished":
+        if info.get("status") not in ("finished","stopped"):
             raise TelosError("incomplete session. Supply its saved .ltm directly to recover inputs")
         movie = path / "movie.ltm"
         if digest(movie) != info.get("movie_sha256"):
@@ -362,12 +389,15 @@ def review(path, dest):
     info = checked_capture(path)
     movie = path / "movie.ltm"
     count = info["frames"]
-    if count > 30000 or movie.stat().st_size > 8 * 1024 * 1024:
-        raise TelosError("browser review supports up to 30000 frames and 8 MiB of movie data")
-    times = [0] * count
+    route = dest.suffix.casefold()==".tasroute"
+    if not route and (count > 30000 or movie.stat().st_size > 8 * 1024 * 1024):
+        raise TelosError("use a .tasroute destination for movies above 30000 frames or 8 MiB")
+    times = [0] * (0 if route else count)
     origin = None
     with (path / "frames.tsv").open(encoding="ascii") as src:
         for line in src:
+            if route:
+                break
             n, sec, ns, _, _ = map(int, line.split())
             now = sec * 10**9 + ns
             if origin is None:
@@ -381,12 +411,22 @@ def review(path, dest):
         video = Path(tmp) / "proxy.mp4"
         try:
             subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path / "capture.mkv"),
-                            "-map", "0:v:0", "-an", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                            "-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-map_metadata","-1", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
                             "-c:v", "libx264", "-g", "12", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough",
                             "-movflags", "+faststart", str(video)], check=True)
         except subprocess.CalledProcessError as exc:
             raise TelosError("could not prepare H.264 review video") from exc
         with dest.open("xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as bundle:
+            if route:
+                from .movie_trace import route_index
+                with tempfile.TemporaryFile(dir=tmp) as chunks:
+                    header = route_index(path,info,chunks)
+                    bundle.write(b"TASROUT1"+len(header).to_bytes(4,"little")+header)
+                    chunks.seek(0)
+                    shutil.copyfileobj(chunks,bundle)
+                with video.open("rb") as f:
+                    shutil.copyfileobj(f,bundle)
+                return 0
             bundle.write(b"TASVIEW1" + len(header).to_bytes(4, "little") + header)
             for source in (movie, video):
                 with source.open("rb") as f:
@@ -438,7 +478,40 @@ def session_command(ctx, args):
         return review(args.source, args.out)
     if args.action == "compare":
         return compare_runs(args.left, args.right)
+    from copy import copy
+    from .libtas_live import atomic
+    resume = None
+    while True:
+        launch = copy(args)
+        if resume:
+            launch.source = resume["previous"]
+            launch.out = resume["control"].parent/"boots"/str(resume["number"])
+            launch.recover = "head"
+            launch.pause_at = resume["target"]
+        try:
+            result = _session(ctx,launch,resume)
+        except BaseException:
+            if resume:
+                atomic(resume["control"]/"status.json",json.dumps(dict(state="closed")))
+            raise
+        if resume:
+            atomic(resume["control"].parent/"latest-boot.json", json.dumps(
+                dict(number=resume["number"],manifest=digest(launch.out/"run.json"))))
+        if not isinstance(result,dict):
+            return result
+        resume = result
+
+
+def _session(ctx,args,resume):
+    from .movie_trace import score_map, load_map, seal_trace, media_index
     source = args.source
+    frozen = None
+    if source and source.is_dir() and not resume and not args.recover:
+        source=selected_session(source)
+    if source and source.is_dir() and not args.recover and not (source/"run.json").exists():
+        frozen = source
+        source = frozen/"movie.ltm"
+        load_map(frozen,digest(source))
     recovery = None
     if args.recover is not None:
         if args.start or args.retime:
@@ -498,8 +571,19 @@ def session_command(ctx, args):
             export_movie(score, movie, base, clock=clock)
             (work / "input.score").write_text(score.text(), encoding="utf-8")
             info["score_sha256"] = score.sha256
+            provenance=source.parent/"review.json"
+            if source.name=="reviewed.score" and provenance.is_file():
+                review_record=json.loads(provenance.read_text())
+                if review_record.get("score")!=score.sha256:
+                    raise TelosError("reviewed transcription changed")
+                info["inference"]=review_record
+            score_map(work, score, score.header["hz"] or base)
         elif not recording:
             shutil.copyfile(source_movie(source), movie)
+            if frozen:
+                for name in ("timeline.json","input.score"):
+                    shutil.copyfile(frozen/name,work/name)
+                info["score_sha256"] = load_map(work,digest(movie))["source"]
         if not recording:
             files, base, count = movie_data(movie)
             title = movie_settings(files)["General"].get("game_name", "").lower()
@@ -542,12 +626,18 @@ def session_command(ctx, args):
             args.pause_at = None
             info["live"] = True
         from .libtas_evidence import identify, observer, seal_observations
+        from . import movie_signals, movie_world
         profile = identify(exe)
-        extra = observer(work, profile, count) + extra
+        signals = movie_signals.load_profile(exe,args.signals)
+        if signals:
+            (work/"signals.json").write_text(json.dumps(signals))
+        extra = (movie_world.module_script(work) + movie_signals.script(work,signals,count)
+                 + observer(work, profile, count) + extra)
         script.write_text(extra + session_script(work, args, count, plan), encoding="ascii")
         env = runtime_env(ctx, cfg, wine, work)
         settings(work, exe, base)
-        pin = {"observer": profile, "wineserver": digest(tool_in_path("wineserver", env)),
+        pin = {"signals":digest(work/"signals.json") if signals else None,
+               "observer": profile, "wineserver": digest(tool_in_path("wineserver", env)),
                "platform": list(os.uname()[i] for i in (0,2,4)),
                "exe": digest(exe), "wine": digest(wine), "libtas": digest(binary),
                "game_tree": tree_digest(exe.parent), "prefix": tree_digest(template) if template else "new",
@@ -562,10 +652,31 @@ def session_command(ctx, args):
             if args.start:
                 info["parent"] = check_parent(args.start, files, base, pin)
             del files
+        raw, origin = ctx.raw()
+        info["options"] = {
+            f"{section}.{key}": dict(backend="libtas",requested=raw.get(section,{}).get(key),
+                source=str(origin) if key in raw.get(section,{}) else "default",
+                resolved=value, applied=None)
+            for section,values in options.items() for key,value in values.items()}
+        for field,value in {"run.backend":"libtas","game.exe":exe.name,
+                "game.dir":str(exe.parent),"game.wine":str(wine),"game.display":env.get("DISPLAY"),
+                "clock.hz":base,"run.out_dir":str(work),"game.wineprefix":str(work/"prefix")}.items():
+            info["options"][field]["applied"] = value
+        info["options"]["run.game"]["applied"] = "k2" if exe.name.lower()=="swkotor2.exe" else "k1"
+        info["options"]["run.tier"]["applied"] = "unverified"
+        info["options"]["clock.mode"]["applied"] = "virtual"
+        info["options"]["clock.scale"]["applied"] = 100
+        if score:
+            info["options"]["score.include_dirs"]["applied"] = options["score"]["include_dirs"]
+            for field in ("run.game","run.tier","clock.hz"):
+                if score.header.get(field.split(".")[1]) is not None:
+                    info["options"][field]["source"]="score"
         info["pin"] = pin
         info["status"] = "staging"
         save_manifest(work, info)
         stage_prefix(template, work, wine, env)
+        from .movie_world import profile as host_profile, save_world
+        info["host_sha256"] = host_profile(work,env)
         info["initialized_prefix_sha256"] = tree_digest(work / "prefix")
         info["settings"] = {"executable":exe.name, "time_owner":"libtas", "input_owner":"libtas",
                             "rate":base, "frame_zero":"startup", "engine_gate":False,
@@ -580,6 +691,13 @@ def session_command(ctx, args):
         game = work / "game" / exe.name
         if tree_digest(game.parent) != pin["game_tree"]:
             raise TelosError("game template changed during staging")
+        info["initial_files_sha256"] = save_world(work,"initial")
+        if resume:
+            parent = read_manifest(resume["previous"])
+            for key in ("host_sha256","initial_files_sha256"):
+                if parent.get(key)!=info[key]:
+                    raise TelosError(f"boot fallback environment changed at {key}")
+        env["KPTAS_EPOCH_LOG"] = str(work/"epochs.tsv")
         info["status"] = "running"
         save_manifest(work, info)
         argv = [str(binary), "--non-interactive" if args.non_interactive or live else "--input-editor",
@@ -591,9 +709,15 @@ def session_command(ctx, args):
             argv.extend(["--dump", str(work / "capture.mkv")])
         argv.append(str(game))
         if live:
-            editor = Editor(work, pin)
+            editor = Editor(work, pin, resume)
+            if resume:
+                info["boot"] = dict(number=resume["number"],target=resume["target"],
+                                    reason=resume["reason"],previous=digest(resume["previous"]/"run.json"))
+            info["origin_movie_sha256"] = editor.history[0]["sha256"]
             print(f"Connect Stasis to {editor.control} to control playback", flush=True)
             result = editor.run(argv, env, game.parent)
+            info["slots_sha256"] = digest(work/"slots.jsonl")
+            info["file_events_sha256"] = digest(work/"file-events.jsonl")
             info["selected_branch"] = editor.head
             info["history_sha256"] = digest(editor.branches / "history.json")
             info["actions_sha256"] = digest(work / "actions.tsv")
@@ -636,19 +760,37 @@ def session_command(ctx, args):
             if (work/"live-failed").exists():
                 cause = (work/"live-failed").read_text().splitlines()[0]
                 raise TelosError(f"live session incomplete ({cause}), see actions.tsv")
-            if summary["last"] != count - 1:
+            if (work/"stopped").is_file():
+                info["stopped_at"] = int((work/"stopped").read_text())
+            elif summary["last"] != count - 1:
                 raise TelosError("live playback exited early, recover the committed branch")
         if args.capture:
             info["media_sha256"] = capture_hashes(work)
             info["capture_sha256"] = digest(work / "capture.mkv")
         subprocess.run(["wineserver","-w"], env=env, cwd=work, check=True, timeout=90)
+        info["final_files_sha256"] = save_world(work,"final")
         seal_observations(work, info)
-        info["status"] = "finished"
+        movie_world.modules(work,info)
+        movie_signals.seal(work,info,signals)
+        seal_trace(work,info)
+        if args.capture:
+            info["presentation"] = media_index(work)
+        if live and editor.reboot and "stopped_at" not in info:
+            raise TelosError("frontend did not stop at the fallback boundary")
+        info["status"] = "stopped" if "stopped_at" in info else "finished"
+        if live and editor.reboot:
+            info["reboot_target"] = editor.reboot["target"]
+            return editor.reboot
         print(f"{work}: {summary['rows']} frame observations, {summary['returns']} rewinds")
         return 0
     except (shutil.Error, subprocess.SubprocessError) as exc:
         raise TelosError(f"session failed: {exc}") from exc
     finally:
-        if info["status"] != "finished":
+        if info["status"] not in ("finished","stopped"):
             info["status"] = "incomplete"
+            if live and (work/"control").is_dir():
+                from .libtas_live import atomic
+                atomic(work/"control/status.json",json.dumps(dict(state="closed")))
+        if (work/"epochs.tsv").is_file():
+            info["epochs_sha256"] = digest(work/"epochs.tsv")
         save_manifest(work, info)

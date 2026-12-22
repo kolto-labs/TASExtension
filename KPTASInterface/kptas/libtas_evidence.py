@@ -52,8 +52,14 @@ OBSERVE = r"""
 local k1sample = nil
 local observations = assert(io.open("@PATH@","w"))
 observations:setvbuf("line")
+local sampleMissing = false
 local function field(ptr)
     if ptr < 65536 or ptr > 2147483388 or ptr % 4 ~= 0 then return 0 end
+    if memory.checkedU32 then
+        local v = memory.checkedU32(ptr)
+        if v == nil then sampleMissing = true; return 0 end
+        return v
+    end
     return memory.readu32(ptr)
 end
 callback.onFrame(function()
@@ -64,6 +70,7 @@ callback.onFrame(function()
         observations:write(n,string.rep("\t0",15),"\n")
         return
     end
+    sampleMissing = false
     local exo = field(0x7a39e0)
     local rng = field(field(exo+16))
     local available = rng >= 65536 and rng < 2147483388 and rng % 4 == 0
@@ -79,6 +86,11 @@ callback.onFrame(function()
         client >= 65536 and 1 or 0,server >= 65536 and 1 or 0,
         member(client,0x280) ~= 0 and 1 or 0,member(client,0x18) ~= 0 and 1 or 0,
         member(client,0x20),member(server,0x10078)%256,member(server,0x10080)}
+    if sampleMissing then
+        k1sample = nil
+        observations:write(n,string.rep("\t0",15),"\n")
+        return
+    end
     observations:write(table.concat(k1sample,"\t"),"\n")
 end)
 """

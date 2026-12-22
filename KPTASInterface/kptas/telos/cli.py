@@ -215,7 +215,7 @@ def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
         a.out = Path(a.out) if a.out else fresh_path(folder / (a.source.stem + ".tas"))
         return session_command(ctx, a)
     if (a.exe or a.libtas != os.environ.get("LIBTAS_BIN", "libTAS") or a.non_interactive
-            or a.live or a.recover is not None or a.capture or a.rewind or a.retime or a.checkpoint_every is not None or a.pause_at is not None):
+            or a.signals or a.live or a.recover is not None or a.capture or a.rewind or a.retime or a.checkpoint_every is not None or a.pause_at is not None):
         raise TelosError("movie session options require --backend libtas")
     score = ctx.compile(a.score)
     if a.start:
@@ -600,6 +600,15 @@ def build_parser() -> argparse.ArgumentParser:
                    "runpy.run_module('kptas',run_name='__main__')", str(root)]
         return subprocess.call(command + args.arguments)
 
+    from kptas.backend.simgame_files import simulate
+    s = cmd("simgame-files", simulate, "run the standalone KST simulator file protocol")
+    s.add_argument("--exe",type=Path)
+    s.add_argument("--ticks",type=int,default=2000)
+    s.add_argument("--seed",type=int,default=1)
+    s.add_argument("--audit-every",type=int,default=0)
+    s.add_argument("--restore",type=int,nargs=2,action="append",default=[],metavar=("AT","TARGET"))
+    s.add_argument("--timeout",type=int,default=600)
+    s.add_argument("--out",type=Path,required=True)
     s = cmd("native-product", native_product, "use a trusted paired C++ product checkout")
     s.add_argument("root", type=Path)
     s.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -619,7 +628,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("source", type=Path)
     s.add_argument("--events", type=Path, required=True)
     s.add_argument("--out", type=Path, required=True)
-    from kptas.transcription import transcribe
+    from kptas.transcription import transcribe, approve_draft
+    s = cmd("review-draft",approve_draft,"apply a human decision to every inferred edge",actions)
+    s.add_argument("source",type=Path)
+    s.add_argument("--decisions",type=Path,required=True)
+    s.add_argument("--reviewer",required=True)
+    s.add_argument("--out",type=Path,required=True)
     s = cmd("transcribe", transcribe, "draft a score from visible NohBoard controls", actions)
     s.add_argument("source", type=Path)
     s.add_argument("--layout", type=Path, required=True)
@@ -647,6 +661,22 @@ def build_parser() -> argparse.ArgumentParser:
     s = cmd("review", movie_command, "package a capture for local piano roll review", actions)
     s.add_argument("source", type=Path)
     s.add_argument("--out", type=Path, required=True, help="new .tasview file")
+    from kptas.movie_judge import judge as judge_movie, clip, runner_review
+    s = cmd("runner-review",runner_review,"prepare or bind route observations to two captures",actions)
+    s.add_argument("source",type=Path)
+    s.add_argument("--observations",type=Path)
+    s.add_argument("--out",type=Path,required=True)
+    s = cmd("judge",judge_movie,"compare two new clean replays and retain evidence",actions)
+    s.add_argument("source",type=Path)
+    s.add_argument("--exe",type=Path)
+    s.add_argument("--libtas",default=os.environ.get("LIBTAS_BIN","libTAS"))
+    s.add_argument("--signals",type=Path)
+    s.add_argument("--out",type=Path,required=True)
+    s = cmd("clip",clip,"export a standalone MP4 from a completed linear capture",actions)
+    s.add_argument("source",type=Path)
+    s.add_argument("--begin",type=float,required=True)
+    s.add_argument("--end",type=float,required=True)
+    s.add_argument("--out",type=Path,required=True)
     s = cmd("compare", movie_command, "compare two uninterrupted libTAS captures", actions)
     s.add_argument("left", type=Path)
     s.add_argument("right", type=Path)
@@ -657,6 +687,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--non-interactive", action="store_true")
         sp.add_argument("--recover", metavar="HEAD_OR_INDEX",
                         help="recover a live session branch into a new session, even after interruption")
+        sp.add_argument("--signals", type=Path,help="trusted read-only build profile")
         sp.add_argument("--live", action="store_true", help="edit a movie through the Stasis control directory")
         sp.add_argument("--capture", action="store_true", help="encode and hash audio/video")
         sp.add_argument("--rewind", type=int, nargs=3, metavar=("AT", "TO", "SLOT"))

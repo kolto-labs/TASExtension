@@ -3,7 +3,7 @@ import json
 from dataclasses import replace
 
 from .libtas import export_movie
-from .libtas_session import digest
+from .libtas_session import digest, read_manifest
 from .score.ast import Note, Mark, Segment, Sync, Expect, Relaunch
 from .score.compile import CompiledScore
 from .supervisor import TelosError
@@ -12,8 +12,17 @@ from .supervisor import TelosError
 def freeze(ctx, args):
     score = ctx.compile(str(args.source))
     cfg = ctx.cfg(score.header, run__backend="libtas")
+    automatic=args.events.is_dir()
+    trace=args.events
+    if automatic:
+        previous=read_manifest(trace)
+        if not previous.get("complete_linear_playback") or previous.get("status")!="finished":
+            raise TelosError("event resolution needs a complete linear source")
+        trace=trace/"events.json"
+        if digest(trace)!=previous.get("events_sha256"):
+            raise TelosError("event history changed")
     try:
-        evidence = json.loads(args.events.read_text(encoding="utf8"))
+        evidence = json.loads(trace.read_text(encoding="utf8"))
     except ValueError as exc:
         raise TelosError("invalid event trace") from exc
     if not isinstance(evidence,list) or not all(isinstance(e,dict) for e in evidence):
@@ -27,6 +36,17 @@ def freeze(ctx, args):
         kind = type(item).__name__
         event = None
         if isinstance(item, (Sync,Expect)):
+            if automatic:
+                while index<len(evidence):
+                    candidate=evidence[index]
+                    if candidate["epoch"]==epoch and candidate["frame"]>=cursor:
+                        if isinstance(item,Sync):
+                            if candidate["name"]==item.event and candidate.get("arg")==item.arg:
+                                break
+                        elif candidate["name"]=="proc.down" and "exit" in item.outcome.split("|"):
+                            evidence[index]=dict(candidate,name="exit")
+                            break
+                    index+=1
             if index >= len(evidence):
                 raise TelosError(f"missing resolution at line {item.line}")
             event = evidence[index]
@@ -64,9 +84,9 @@ def freeze(ctx, args):
             if isinstance(item,Segment):
                 hz = item.hz or base
             items.append(item)
-        spans.append(dict(item=ordinal,line=item.line,kind=kind,start=begin,end=cursor,
+        spans.append(dict(item=ordinal,line=item.line,kind=kind,source=item.source,name=getattr(item,'name',None),start=begin,end=cursor,
                           next_epoch=epoch,hz=hz,event=event))
-    if index != len(evidence):
+    if not automatic and index != len(evidence):
         raise TelosError("unused events in trace")
     out = args.out
     out.mkdir(mode=0o700,parents=True,exist_ok=False)
@@ -75,8 +95,7 @@ def freeze(ctx, args):
     frames = export_movie(resolved,movie,base,clock=cfg["clock"])
     (out/"input.score").write_text(score.text(),encoding="utf8")
     (out/"resolved.score").write_text(resolved.text(),encoding="utf8")
-    (out/"timeline.json").write_text(json.dumps(dict(
-        source=score.sha256,movie=digest(movie),frames=frames,spans=spans,
-        authority="user-supplied timings",verified=False),indent=2))
+    from .movie_trace import write_map
+    write_map(out,score,spans,"session:"+digest(trace) if automatic else "user-supplied timings")
     print(f"Frozen {index} reviewed events into {frames} movie frames")
     return 0

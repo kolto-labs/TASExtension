@@ -925,6 +925,12 @@ function exportHoloFile() {
 }
 async function importFile(file) {
   if (!file) return;
+  if (/\.tasroute$/i.test(file.name)) {
+    pause();
+    try { await (await import('./route.js')).openRoute(file); }
+    catch (error) { print(error.message, 'warn'); }
+    return;
+  }
   const isReview = /\.tasview$/i.test(file.name);
   if (!isReview && file.size > 20 * 1024 * 1024) { print('That file is over 20 MB. Import a score or a holorecord from this page.', 'warn'); return; }
   if (isReview || /\.ltm$/i.test(file.name)) {

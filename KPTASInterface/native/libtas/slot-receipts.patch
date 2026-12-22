@@ -77,7 +77,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
  
  #include "Context.h"
  
-@@ -30,9 +31,19 @@
+@@ -30,9 +31,33 @@
  
  static Context* context;
  
@@ -90,10 +90,154 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +    return 3;
 +}
 +
++static int gamePid(lua_State* L)
++{
++    lua_pushinteger(L, context->game_pid);
++    return 1;
++}
++
++static int stopPlayback(lua_State*)
++{
++    context->status = Context::QUITTING;
++    return 0;
++}
++
  /* List of functions to register */
  static const luaL_Reg runtime_functions[] =
  {
 +    { "stateReceipt", stateReceipt},
++    { "gamePid", gamePid},
++    { "stopPlayback", stopPlayback},
      { "saveState", Lua::Runtime::saveState},
      { "loadState", Lua::Runtime::loadState},
      { "loadBranch", Lua::Runtime::loadBranch},
+--- a/src/program/lua/Input.cpp
++++ b/src/program/lua/Input.cpp
+@@ -31,9 +31,25 @@
+ static AllInputs* ai;
+ static bool modified;
+ 
++static int wheel(lua_State* L)
++{
++    if (!ai) return luaL_error(L, "wheel requires an input callback");
++    SingleInput channel = {SingleInput::IT_POINTER_WHEEL, 0, ""};
++    if (lua_gettop(L)) {
++        int value = static_cast<int>(luaL_checkinteger(L, 1));
++        if (value != ai->getInput(channel)) {
++            ai->setInput(channel, value);
++            modified = true;
++        }
++    }
++    lua_pushinteger(L, ai->getInput(channel));
++    return 1;
++}
++
+ /* List of functions to register */
+ static const luaL_Reg input_functions[] =
+ {
++    { "wheel", wheel},
+     { "clear", Lua::Input::clear},
+     { "setKey", Lua::Input::setKey},
+     { "getKey", Lua::Input::getKey},
+--- a/src/program/GameLoop.cpp
++++ b/src/program/GameLoop.cpp
+@@ -61,6 +61,29 @@
+ #include <stdint.h>
+ #include <cstdlib>
+ #include <filesystem>
++#include <fstream>
++#include <chrono>
++
++// Optional launcher-side epoch log. Never count an input chord as a child exit.
++static void epochRecord(const char* action, pid_t pid, uint64_t frame, int status)
++{
++    const char* file = std::getenv("KPTAS_EPOCH_LOG");
++    if (!file || !*file) return;
++    const auto now = std::chrono::steady_clock::now().time_since_epoch();
++    std::ofstream log(file, std::ios::app);
++    log << action << '\t' << pid << '\t' << frame << '\t' << status << '\t'
++        << std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() << '\n';
++}
++
++static void awaitChild(pid_t pid, uint64_t frame)
++{
++    if (pid <= 0) return;
++    int status = 0;
++    pid_t result;
++    do { result = waitpid(pid, &status, 0); } while (result < 0 && errno == EINTR);
++    if (result == pid) epochRecord("exit", pid, frame, status);
++    else if (errno != ECHILD) epochRecord("wait_error", pid, frame, errno);
++}
+ 
+ GameLoop::GameLoop(Context* c) : movie(MovieFile(c)), context(c)
+ {
+@@ -95,8 +118,10 @@
+         if (context->game_window ) do {
+ 
+             /* Check if game is still running */
+-            int ret = waitpid(fork_pid, nullptr, WNOHANG);
++            int status = 0;
++            int ret = waitpid(fork_pid, &status, WNOHANG);
+             if (ret == fork_pid) {
++                epochRecord("exit", fork_pid, context->framecount, status);
+                 emit alertToShow(QString("Game was closed"));
+                 loopExit();
+                 return;
+@@ -317,6 +342,7 @@
+                 receiveData(&context->game_pid, sizeof(pid_t));
+                 receiveData(&addr_size, sizeof(int));
+                 MemAccess::init(context->game_pid, addr_size);
++                epochRecord("start", context->game_pid, context->framecount, fork_pid);
+                 break;
+             }
+ 
+@@ -877,6 +903,9 @@
+ 
+ void GameLoop::loopExit()
+ {
++    const uint64_t lastFrame = context->framecount;
++    epochRecord(context->status == Context::RESTARTING ? "restart" : "closing",
++                context->game_pid, lastFrame, fork_pid);
+     /* Unvalidate the game pid */
+     context->game_pid = 0;
+ 
+@@ -908,7 +937,7 @@
+         SaveStateList::backupMovies();
+ 
+         /* wait on the game process to terminate */
+-        wait(nullptr);
++        awaitChild(fork_pid, lastFrame);
+ 
+         context->status = Context::RESTARTING;
+         emit statusChanged(context->status);
+@@ -956,7 +985,7 @@
+     emit sharedConfigChanged();
+ 
+     /* wait on the game process to terminate */
+-    wait(nullptr);
++    awaitChild(fork_pid, lastFrame);
+ 
+     context->status = Context::INACTIVE;
+     emit statusChanged(Context::INACTIVE);
+--- a/src/program/lua/Memory.cpp
++++ b/src/program/lua/Memory.cpp
+@@ -28,9 +28,19 @@
+ #include <lauxlib.h>
+ }
+ 
++static int checkedU32(lua_State* L)
++{
++    uint32_t value;
++    const auto address = static_cast<uintptr_t>(luaL_checkinteger(L, 1));
++    if (Lua::Memory::read(address, &value, sizeof(value))) lua_pushinteger(L, value);
++    else lua_pushnil(L);
++    return 1;
++}
++
+ /* List of functions to register */
+ static const luaL_Reg memory_functions[] =
+ {
++    { "checkedU32", checkedU32},
+     { "readu8", Lua::Memory::readu8},
+     { "readu16", Lua::Memory::readu16},
+     { "readu32", Lua::Memory::readu32},

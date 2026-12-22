@@ -2,6 +2,8 @@
 
 This is an experimental source implementation. No build, gameplay or determinism result accompanies it. [Installation and staging](libtas.md) describes Linux, 32-bit Wine support, libTAS 1.4.8 with Lua, GLX and FFmpeg. The Python package includes the browser files under `share/stasis`. It does not redistribute Wine, libTAS, game data or a private native checkout.
 
+See [movie evidence and recovery](movie-evidence.md) for the timeline, automatic boot fallback, process receipts, wheel and tap controls, long-route viewer and comparison commands.
+
 ## Edit a routine
 
 Use a dedicated [movie configuration](../examples/libtas.toml). Begin the movie with an idle frame. Choose a trusted browser deployment and game installation. For local control, use a browser with File System Access on the host. For another device, use the optional HTTPS controller below.
@@ -26,7 +28,7 @@ If interrupted, branches/history.json names the last acknowledged head and its m
 telos libtas run take.tas --recover head --live --pause-at 352 --out recovered.tas
 ```
 
-Use the same configuration, template and tools. Replace head with a committed branch number to recover an earlier edit. Recovery checks movie identity and environment pins, boots from the beginning and holds at the requested frame. This is a manual fallback when a slot is unavailable or a session was interrupted. An unacknowledged proposal is excluded. Keep the original directory for its other branches. To encode video, launch a separate capture of the chosen movie. libTAS disables savestates during encoding.
+Use the same configuration, template and tools. Replace head with a committed branch number to recover an earlier edit. Recovery checks movie identity and environment pins, boots from the beginning and holds at the requested frame. This is the manual recovery path. The extended frontend patch can also start a new boot automatically when a backward seek has no compatible slot. An unacknowledged proposal is excluded. Keep the original directory for its other branches. To encode video, launch a separate capture of the chosen movie. libTAS disables savestates during encoding.
 
 ## Control from another browser
 
@@ -74,4 +76,4 @@ The optional K1 observer is enabled by the known GOG executable layout and text 
 
 ## Paired native tools
 
-`telos native-product /trusted/product/root ...` delegates to that checkout's Python package in a separate interpreter. Only use trusted source. It requires the matching separately built DLL and its runtime dependencies. This is a distinct native path. The local C client requires a rebuilt wire revision 3 proxy. Old proxies are rejected. It defaults to capture, serial slots and fiber context, limits sub-ticks to the HOLO representation, and does not mark ordinary page captures as restore points. Native page restore is restricted to lab. No native proxy is loaded into the libTAS path.
+`telos native-product /trusted/product/root ...` delegates to that checkout's Python package in a separate interpreter. Only use trusted source. It requires the matching separately built DLL and its runtime dependencies. This is a distinct native path. The local C client requires a rebuilt wire revision 3 proxy with poll schema 1. Old proxies are rejected. It defaults to capture, serial slots and fiber context, limits sub-ticks to the HOLO representation, and does not mark ordinary page captures as restore points. Native page restore is restricted to lab. No native proxy is loaded into the libTAS path.
