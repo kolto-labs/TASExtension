@@ -23,9 +23,11 @@ The top-level `latest-boot.json` selects the most recent completed fallback for 
 | File | Meaning |
 |---|---|
 | timeline.json | Version 2 score map, locations, markers, segment rates, reviewed resolutions and original movie identity. A branch still uses its original source coordinates. |
-| visits.tsv | Visit, frame, item, offset, projected epoch, backward transitions, draw flag and clock. A dash means no source coordinate. |
+| visits.tsv | Visit, frame, item, offset, projected epoch, backward transitions, draw flag, clock and observed epoch. A dash means no source coordinate. |
 | frontend.tsv | Visit, frame, branch, game PID, focus toggle, restart, wheel and known control names. A question mark means unavailable. |
 | observations.tsv | Known GOG K1 fields in libtas_evidence.FIELDS order, including the image mapping flag. |
+| process-visits.tsv | Frame callback ordinal, movie frame, startup ordinal and observed game PID. |
+| processes.json | Launcher and game identities, exit status, focus changes, Alt+F4 edges, restart requests and gaps or failures. |
 | epochs.tsv | Patched frontend's start, restart or closing, and waitpid reports. Raw statuses and monotonic timestamps are private to a launch. Wine child status does not describe every helper. |
 | host.json and modules.json | Selected host facts, link inventory and hashes of sampled executable mappings. Mapping samples can miss short-lived code. Hashes are computed from backing files after exit. |
 | initial-files.json and final-files.json | Staged mutable file paths, permissions, modification times and contents by digest. No open file positions or transaction rollback. |
@@ -48,7 +50,7 @@ Pass a trusted local JSON file with `--signals PATH`. Only the frontend with che
 
 The rule names are main_menu, area.ready, load.done, save.begin, save.done, dialog.open, dialog.close and gui.open. Each rule fires on its first confirmed frame, rearms when false and resets after a timeline discontinuity. This detects sampled predicates only. No game-specific address for a dialog, menu or trigger is implied by its name. Steam K1 and K2 have no qualified tables. Process events come from the patched frontend.
 
-Use `telos libtas freeze route.score --events first.tas --out frozen` to match a complete linear session's observations in order. The compiler checks arguments, epoch, ordering and timeout. It cannot infer cancellation from an absence of events. Supply reviewed timings for that case. Run the frozen directory directly with `telos libtas run frozen --live --out take.tas`. Retain the original observation source.
+Use `telos libtas freeze route.score --events first.tas --out frozen` to match a complete linear session's observations in order. The compiler checks arguments, epoch, ordering and timeout. A reviewed exit.cancelled predicate after an Alt+F4 edge in the same process can resolve an alive expectation. Continued callbacks or lost focus alone leave cancellation unknown. Supply reviewed timings if no predicate is available. Run the frozen directory directly with `telos libtas run frozen --live --out take.tas`. Retain the original observation source.
 
 ## Compare and review
 

@@ -421,9 +421,12 @@ class Editor:
         self.inputs, self.rate, self.count = movie_data(self.current)
         self.offsets = []
         self.prefix = []
+        self.restarts = []
         checksum = hashlib.sha256()
         rows = io.BytesIO(self.inputs["inputs"])
         for i, row in enumerate(rows):
+            if row.startswith(b"|FR|"):
+                self.restarts.append(i)
             if i % 1024 == 0:
                 self.offsets.append(rows.tell() - len(row))
                 self.prefix.append(checksum.copy())
@@ -451,7 +454,12 @@ class Editor:
         result = []
         for frame in range(start, min(start+12, self.count)):
             try:
-                rate, note = read_frame(rows.readline().decode("ascii").strip(), self.rate)
+                text = rows.readline().decode("ascii").strip()
+                if text.startswith("|FR|"):
+                    rate,_ = read_frame(text[3:],self.rate)
+                    note = "Restart game"
+                else:
+                    rate,note = read_frame(text,self.rate)
             except ValueError:
                 rate, note = None, "opaque movie frame"
             result.append([frame, rate, note])

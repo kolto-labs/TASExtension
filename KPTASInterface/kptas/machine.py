@@ -1,4 +1,5 @@
 """Whole-guest rewind. Movie lineage and replay evidence stay on the host."""
+from bisect import bisect_left
 import hashlib
 import io
 import json
@@ -28,6 +29,10 @@ def snapshot_operation(operation):
     return guarded
 
 
+class EarlyClose(TelosError):
+    """The frontend reaped a cleanly exited child before the next input."""
+
+
 def packet(reader):
     data = reader.readline(32768)
     if not data.endswith(b"\n"):
@@ -35,12 +40,16 @@ def packet(reader):
     return data[:-1].decode("ascii")
 
 
-def admit(path):
+def admit(path,virtio):
     files, rate, count = movie_data(path)
     if count < 2 or movie_settings(files)["General"].getboolean("auto_restart",False):
-        raise TelosError("machine playback needs one uninterrupted movie")
+        raise TelosError("machine playback requires explicit restart rows and no auto-restart")
     for n, raw in enumerate(io.BytesIO(files["inputs"])):
         line = raw.rstrip(b"\r\n").decode("ascii")
+        if line.startswith("|FR|"):
+            if not virtio or not 1<=n<count-1 or not re.fullmatch(r"\|FR\|(?:T[1-9]\d{0,3}:1\|)?",line):
+                raise ValueError(f"restart {n} needs virtio, an isolated row and a following input")
+            line = line[3:]
         hz,note = read_frame(line,rate)
         if not n and (hz != rate or note != "."):
             raise TelosError("reserve row zero for startup")
@@ -70,6 +79,8 @@ class MachineEditor(Editor):
         self.preview_due = 0
         self.screen = None
         self.take = None
+        self.alt_down = False
+        self.guest_seal = None
         self.interval = args.every
         self.capacity = args.slots
         self.db = db
@@ -134,7 +145,23 @@ class MachineEditor(Editor):
 
     def read_sample(self,token):
         line = packet(self.reader)
+        if token=="-" and self.pin["guest"].get("epoch_protocol"):
+            closed = re.fullmatch(r"CLOSED (\d+) (\d+)",line)
+            if (closed and self.n>1 and int(closed[1])==bisect_left(self.restarts,self.n)
+                    and int(closed[2])==self.n-1):
+                raise EarlyClose(f"process {closed[1]} exited after frame {closed[2]}")
         parts = line.split()
+        process = {}
+        if self.pin["guest"].get("epoch_protocol")==1 and len(parts)==13:
+            files = parts.pop()
+            epoch = int(parts.pop())
+            expected = bisect_left(self.restarts,self.n)
+            valid_files = files=="-" if epoch==0 else re.fullmatch("[a-f0-9]{64}",files)
+            if epoch!=expected or not valid_files:
+                raise TelosError(f"unexpected process epoch at {self.n}")
+            process = dict(epoch=epoch,restart_files=files)
+        elif self.pin["guest"].get("epoch_protocol"):
+            raise TelosError(f"missing process observation at {self.n}")
         if len(parts) != 11 or parts[:3] != ["F",token,str(self.n)]:
             raise TelosError(f"lost input boundary {self.n}: {line[:180]}")
         _,_,_,sec,ns,image,values,signals,engine,events,media = parts
@@ -175,9 +202,11 @@ class MachineEditor(Editor):
             self.pcm = self.reader.read(size)
             if len(self.pcm)!=size or hashlib.sha256(self.pcm).hexdigest()!=output["pcm"]:
                 raise TelosError("guest PCM transport diverged")
+        events = [labels[i-1] for i in indexes]
+        if process and (self.n==1 or (epoch and self.restarts[epoch-1]==self.n-1)):
+            events.insert(0,"proc.up")
         return dict(sec=int(sec),ns=int(ns),image=image,signals=signals,engine=engine,
-                    **output,
-                    events=[labels[i-1] for i in indexes],**sample)
+                    **process,**output,events=events,**sample)
 
     def compare(self,want,seen):
         diff = {}
@@ -239,6 +268,7 @@ class MachineEditor(Editor):
             machine_state.verify(self.monitor,self.work,self.pin["ram"],entry)
         self.n = entry["frame"]
         self.checked = 0
+        self.alt_down = False
         nonce = secrets.token_hex(8)
         self.monitor.resume()
         self.uart.sendall(f"?{nonce}\n".encode())
@@ -249,8 +279,12 @@ class MachineEditor(Editor):
         self.log("restored",tag=entry["tag"])
         self.result = "restored"
 
+    def rules(self):
+        guest = self.pin["guest"]
+        return (["proc.up"] if guest.get("epoch_protocol") else []) + guest["events"]
+
     def milestones(self):
-        if not self.pin["guest"]["events"]:
+        if not self.rules():
             return []
         results = []
         for n,prefix,label in self.db.execute(
@@ -268,6 +302,8 @@ class MachineEditor(Editor):
         for label in labels:
             self.db.execute("INSERT OR IGNORE INTO markers VALUES(?,?,?)",
                             (self.n,self.prefix_before(self.n),label))
+        if labels:
+            self.db.commit()
         if self.waiting:
             label,start,deadline = self.waiting
             if label in labels or self.n >= deadline:
@@ -285,8 +321,9 @@ class MachineEditor(Editor):
             self.screen = dict(frame=self.n,sha256=digest(path))
             path.replace(self.control/"display.png")
             self.preview_due = time.monotonic()+.2
-        status = dict(rules=self.pin["guest"]["events"],waiting=self.waiting,
+        status = dict(rules=self.rules(),waiting=self.waiting,
                       markers=self.milestones() if self.held else [],screen=self.screen,boot=0,frame=self.n,count=self.count,branch=self.head,
+            can_restart=self.pin["guest"].get("epoch_protocol")==1 and self.pin["guest"]["virtio"],
             machine=True, recording=self.take.states if self.take else None, generation=self.serial,checked=self.checked,
             id=self.request,state="held" if self.held else "playing",
             result=self.result,stop=True,wheel=True,busy=False,error=self.error,
@@ -308,22 +345,30 @@ class MachineEditor(Editor):
             if self.n > entry["fork"] or (not undo and entry["parent"] != self.head):
                 raise ValueError("seek before the selected edit first")
             self.pending = entry["parent"] if undo else index
-        elif req["op"] == "focus":
+        elif req["op"] in ("focus","restart"):
             start = self.position()
             data = self.inputs["inputs"]
             end = data.find(b"\n",start)
             if end==-1:
                 end = len(data)
             line = data[start:end].rstrip(b"\r")
-            line = line.replace(b"|FF|",b"|") if b"|FF|" in line else b"|FF"+line
-            read_frame(line.decode("ascii"),self.rate)
+            if req["op"]=="restart":
+                guest = self.pin["guest"]
+                if not guest.get("epoch_protocol") or not guest["virtio"] or self.n>=self.count-1:
+                    raise ValueError("restart needs a current virtio session and a following frame")
+                if not re.fullmatch(rb"\|(?:FR\|)?(?:T[1-9]\d{0,3}:1\|)?",line):
+                    raise ValueError("select a blank input row for restart")
+                line = line[3:] if line.startswith(b"|FR|") else b"|FR"+line
+            else:
+                line = line.replace(b"|FF|",b"|") if b"|FF|" in line else b"|FF"+line
+                read_frame(line.decode("ascii"),self.rate)
             changed = data[:start]+line+data[end:]
             if len(changed)>MAX_BYTES:
-                raise ValueError("focus edit exceeds movie length limit")
+                raise ValueError("flag edit exceeds movie length limit")
             child = len(self.history)
             path = self.branches/f"{child}.ltm"
             write_movie(path,dict(self.inputs,inputs=changed))
-            self.history.append(dict(parent=self.head,fork=self.n,length=1,provenance="focus toggle",
+            self.history.append(dict(parent=self.head,fork=self.n,length=1,provenance=req["op"]+" toggle",
                                      movie=path.name,sha256=digest(path)))
             self.pending = child
         elif req["op"] == "record":
@@ -394,7 +439,7 @@ class MachineEditor(Editor):
             raise ValueError("pause before editing or seeking")
         elif op == "until":
             label,limit = req["event"],int(req["limit"])
-            if label not in self.pin["guest"]["events"] or not 1 <= limit < self.count-self.n:
+            if label not in self.rules() or not 1 <= limit < self.count-self.n:
                 raise ValueError("choose an event and a timeout within the remaining movie")
             self.waiting = label,self.n,self.n+limit
             self.held,self.target,self.result = False,None,"waiting"
@@ -408,7 +453,7 @@ class MachineEditor(Editor):
                 self.restore(target)
             self.held = self.n == target
             self.target = None if self.held else target
-        elif op in ("press","release","wheel","pointer","move","undo","redo","focus"):
+        elif op in ("press","release","wheel","pointer","move","undo","redo","focus","restart"):
             self.edit(req)
         elif op == "save":
             self.checkpoint()
@@ -428,7 +473,14 @@ class MachineEditor(Editor):
         data = self.inputs["inputs"]
         pos = self.position()
         row = data[pos:pos+1026].split(b"\n",1)[0].rstrip(b"\r").decode("ascii")
-        read_frame(row,self.rate)
+        if row.startswith("|FR|"):
+            self.finish_take()
+            if not self.replay:
+                self.checkpoint()
+            if self.audio:
+                self.audio.close()
+        else:
+            read_frame(row,self.rate)
         branch = self.head
         if self.take:
             try:
@@ -438,6 +490,15 @@ class MachineEditor(Editor):
                 self.held,self.error = True,str(exc)
                 return False
             branch = self.take.child
+        _,note = read_frame(row[3:] if row.startswith("|FR|") else row,self.rate)
+        keys = set(note.split())
+        if "f4" in keys and keys.intersection(("lalt","ralt")):
+            if not self.replay and not self.take and not self.alt_down:
+                self.checkpoint()
+            self.log("altf4-input",branch=branch,epoch=self.sample.get("epoch"))
+            self.alt_down = True
+        else:
+            self.alt_down = False
         visit = self.db.execute("""INSERT INTO visits(frame,branch,prefix,evidence,input)
             VALUES(?,?,?,?,?)""",(self.n,branch,prefix,json.dumps(self.sample),row)).lastrowid
         self.db.commit()
@@ -455,6 +516,8 @@ class MachineEditor(Editor):
         self.db.commit()
         if self.take:
             self.take.acknowledge(encoded,end)
+        if row.startswith("|FR|"):
+            self.log("restart-request",branch=branch,next_frame=self.n+1)
         self.n += 1
         return True
 
@@ -463,8 +526,20 @@ class MachineEditor(Editor):
             if self.result == "reopened":
                 self.result = "restored"
             else:
-                self.sample = self.observe()
-                self.monitor.pause()
+                try:
+                    self.sample = self.observe()
+                except EarlyClose as exc:
+                    if self.replay:
+                        raise
+                    self.monitor.pause()
+                    self.finish_take()
+                    self.log("early-close",after=self.n-1,branch=self.head)
+                    self.restore(self.n-1)
+                    self.waiting,self.target,self.held = None,None,True
+                    self.result = "early-close"
+                    self.error = f"{exc}. Restored frame {self.n} for correction."
+                else:
+                    self.monitor.pause()
             old = self.db.execute("""SELECT evidence FROM visits WHERE frame=? AND prefix=?
                 AND acknowledged=1 ORDER BY id LIMIT 1""",(self.n,self.prefix_before(self.n))).fetchone()
             if old:
@@ -504,7 +579,13 @@ class MachineEditor(Editor):
                 time.sleep(.025)
         self.finish_take()
         final = packet(self.reader)
-        if final != "EXIT 0":
+        if self.pin["guest"].get("epoch_protocol"):
+            match = re.fullmatch(r"EXIT 0 (\d+) ([a-f0-9]{64}) ([a-f0-9]{64})",final)
+            if not match or int(match[1])!=len(self.restarts)+1:
+                raise TelosError(f"missing guest completion receipt: {final[:128]}")
+            self.guest_seal = dict(processes=int(match[1]),files=match[2],manifest=match[3])
+            self.log("guest-sealed",**self.guest_seal)
+        elif final != "EXIT 0":
             raise TelosError(f"guest did not finish playback: {final[:128]}")
         return "frontend_exited"
 
@@ -547,7 +628,7 @@ def command(ctx,args):
                 digest(work/"movie.ltm") != parent["origin_movie_sha256"]):
             raise TelosError("parent movie or evidence changed")
     try:
-        count = admit(work/"movie.ltm")
+        count = admit(work/"movie.ltm",args.virtio)
     except ValueError as exc:
         raise TelosError(f"unsupported machine input: {exc}") from exc
     if not 1 <= args.target < count:
@@ -567,6 +648,8 @@ def command(ctx,args):
                 if not line.startswith("KPTAS2 "):
                     raise TelosError("expected dedicated guest UART without a login console")
                 hello = json.loads(line[7:])
+                if hello.get("epoch_protocol")!=1:
+                    raise TelosError("update the guest for process receipts")
             profile = hello["pin"].get("observer") or {}
             required = args.profile_sha256 or (parent and parent["pin"]["guest"]["pin"]["signals"])
             if (hello["virtio"] != args.virtio or hello["movie"] != info["origin_movie_sha256"] or
@@ -595,6 +678,11 @@ def command(ctx,args):
             raise TelosError("selected branch changed while exporting")
         info.update(disk_sha256=digest(work/"machine.qcow2"),slots=editor.slots,serial=editor.serial,
                     movie_sha256=digest(work/"selected.ltm"))
+        if editor.guest_seal:
+            info["guest_completion"] = editor.guest_seal
+            if (args.replay and parent.get("guest_completion") and
+                    editor.guest_seal["files"] != parent["guest_completion"]["files"]):
+                raise TelosError("final guest file tree changed during continuation")
         if args.replay:
             info["continuation"] = dict(boundaries=count-1,matched=editor.checked,
                                         unseen=count-1-editor.checked,independent_boot=False)

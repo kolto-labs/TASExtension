@@ -27,6 +27,9 @@ polls:setvbuf("line")
 local traceBase, ring = 0x69000000, 0x69000038
 local engineVisit = 0
 local lastPoll, lastFrame, lastProcess, engineSample = 0,-1,nil,nil
+callback.onStartup(function()
+    lastPoll,lastFrame,lastProcess = 0,-1,nil
+end)
 local function traceRead(p)
     return assert(memory.checkedU32(p),"unreadable game telemetry")
 end

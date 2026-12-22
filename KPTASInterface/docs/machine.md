@@ -20,7 +20,7 @@ The default observer requires K1 GOG 1.03. For another executable, provide a tru
 
 ## Author a movie
 
-On the host, install qemu-system-x86_64 with TCG, a PNG-capable monitor for previews, qemu-img and Telos. Use a movie beginning with one blank startup frame. One process per movie is supported. Opaque input fields and automatic restarts are rejected.
+On the host, install qemu-system-x86_64 with TCG, a PNG-capable monitor for previews, qemu-img and Telos. Use a movie beginning with one blank startup frame. Explicit restarts require virtio and the current guest and frontend. Opaque input fields and automatic restarts are rejected.
 
 ```sh
 telos libtas machine routine.ltm --image kotor-linux.qcow2 --out session.tas --every 600 --slots 5 --preview --headless
@@ -76,3 +76,15 @@ telos libtas recover-take author.tas --out recovered.ltm
 ```
 
 Recovery reads the committed parent and consecutive acknowledged rows from the latest take marker. It checks the parent identity and input prefix, keeps the untouched suffix and leaves the source directory unchanged. It requires readable SQLite and branch metadata. It cannot recover an unacknowledged input, repair corruption or reopen a partially written machine snapshot.
+
+## Process boundaries
+
+For a new session update both Telos installations and rebuild from a clean libTAS v1.4.8 tree with the current patch. Use `--virtio` for scripted relaunches. Previously sealed protocol 2 guests retain their older feature set on reopen. Start from selected.ltm with an updated image to use the new process receipts.
+
+1. Pause on a blank playable row with at least one subsequent row. **Toggle restart** adds or removes an isolated libTAS `|FR|` flag and preserves a frame-rate override. A score can also supply explicit relaunch rows. An active recording commits before a restart.
+2. The host requests a whole-machine checkpoint before advancing that row during editing. libTAS performs the restart and invalidates its process slots. The guest supervisor waits for a clean launcher child exit, hashes the staged mutable game directories and then releases the frontend to start the next child. The manifest remains on the private guest disk. The host stores its digest and the process ordinal with subsequent observations.
+3. The incoming game must present the next movie frame with a matching launch receipt. **Run to event** can hold on `proc.up`, the first playable input in a process. The ordinary launch log records the cursor at launch, one row earlier. VM rewind can restore a prior process together with its entire guest. Editing a restart invalidates downstream checkpoints through the input prefix.
+4. A clean unexpected early exit with a matching exit frame returns the editor to a compatible checkpoint on hold. During ordinary playback the editor saves before a new Alt+F4 chord. During sustained recording it uses an earlier compatible checkpoint. A missing receipt, abnormal exit, failed restore or unexpected exit during controller-free replay stops the run. There is no implicit relaunch on a chord.
+5. At movie completion the guest waits for Wine, writes the final file manifest and seals the journals before reporting success. The host records the manifest digest, process count and final file digest. Replaying a completed branch compares the final file tree as well as the per-frame observations.
+
+The launcher child and observed game PID can differ. The receipts do not prove every Wine helper stopped. The save manifest includes file modes and modification times, which can expose differences between runs. Exit cancellation requires a reviewed game-specific signal. These source changes have no runtime qualification yet.

@@ -12,6 +12,7 @@ panel.innerHTML = `
     <button data-op="stop" disabled>Stop take</button>
     <label>Frame <input id="target" type="number" min="1"></label>
     <button data-op="seek">Seek</button>
+    <button data-op="restart" hidden title="Add or remove a scripted relaunch on a blank held frame">Toggle restart</button>
     <button data-op="focus" hidden title="Insert or remove a focus transition on the held frame">Toggle focus edge</button>
     <button data-op="save" hidden>Save machine</button>
   </div>
@@ -166,6 +167,7 @@ async function refresh() {
     el('[data-op="stop"]').disabled = !view.stop;
     el('[data-op="wheel"]').disabled = !view.wheel;
     for (const op of ['save','hold','lift','motion','finish','focus']) el('[data-op="'+op+'"]').hidden = !view.machine;
+    el('[data-op="restart"]').hidden = !view.can_restart;
     if (view.recording) el('output').textContent += ' · Recording ' +
       Object.entries(view.recording).map(([key,v]) => key === 'motion' ? v.join(' ') : key + (v ? ' ↓' : ' ↑')).join(' ');
     el('#live-help').textContent = view.machine
@@ -186,6 +188,7 @@ async function refresh() {
     activity.hidden = !view.machine;
     if (view.machine) {
       const pieces = [s.draw ? s.width+'×'+s.height : 'No draw',s.samples+' PCM samples at '+s.rate+' Hz'];
+      if (Number.isInteger(s.epoch)) pieces.unshift('Process '+(s.epoch+1));
       if (engine && engine !== '-') {
         pieces.push('Gate '+engine.gates,engine.polls+' device reads',
           engine.join_mode === '1' ? engine.joins+' worker joins' : 'Free workers');

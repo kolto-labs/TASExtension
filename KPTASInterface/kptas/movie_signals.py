@@ -6,7 +6,7 @@ from .libtas_session import digest, lua_path
 from .supervisor import TelosError
 
 EVENTS = {"main_menu","area.ready","save.begin","save.done","load.done",
-          "dialog.open","dialog.close","gui.open"}
+          "dialog.open","dialog.close","gui.open","exit.cancelled"}
 
 
 def load_profile(exe,path):
@@ -101,6 +101,7 @@ signalLog:setvbuf("line")
 eventLog:setvbuf("line")
 local chains,rules = {@CHAINS@},{@RULES@}
 local streak,prior,visitNumber = {},-1,0
+callback.onStartup(function() streak,prior = {},-1 end)
 local nullable = {@NULLABLE@}
 local sizes = {@BYTES@}
 local function sample(chain,optional,size)
@@ -164,28 +165,25 @@ def seal(work,info,profile):
                                    source="sampled predicate",rule=index))
         info["signals_sha256"]=digest(work/"signals.tsv")
         info["signal_columns"]=list(profile["fields"])
-    epoch=-1
-    path=work/"epochs.tsv"
-    if path.exists():
-        import os
-        pending={}
-        with path.open() as f:
-            for line in f:
-                op,pid,n,status,stamp=line.split()
-                if op=="start":
-                    epoch+=1
-                    pending[status]=epoch
-                    events.append(dict(epoch=epoch,name="proc.up",frame=int(n),source="libTAS PID"))
-                if op=="exit" and pid in pending:
-                    events.append(dict(epoch=pending.pop(pid),name="proc.down",frame=int(n),
-                                       exit=os.waitstatus_to_exitcode(int(status)),source="waitpid"))
-        info["process_starts"]=epoch+1
-        info["unconfirmed_children"]=len(pending)
-    boundaries=sorted((e["frame"],e["epoch"]) for e in events if e["name"]=="proc.up")
+    from .movie_epochs import seal as seal_epochs
+    seal_epochs(work,info,events)
     for e in events:
-        if "epoch" not in e:
-            e["epoch"]=max((i for n,i in boundaries if n<=e["frame"]),default=0)
-    events.sort(key=lambda e:(e["epoch"],e["frame"],e.get("visit",0)))
+        e.setdefault("epoch",None)
+    events.sort(key=lambda e:(e["epoch"] if e["epoch"] is not None else -1,
+                              e.get("visit", 0 if e["name"]=="proc.up" else 2**63)))
+    # A cancellation predicate must follow a chord in this very process.
+    # The pre-input signal on the chord's own visit cannot confirm it.
+    pending = {}
+    for e in events:
+        epoch = e["epoch"]
+        if epoch is None:
+            continue
+        if e["name"]=="altf4":
+            pending[epoch]=e["visit"]
+        elif e["name"]=="restart":
+            pending.pop(epoch,None)
+        elif e["name"]=="exit.cancelled" and epoch in pending and pending[epoch]<e["visit"]:
+            e["after_altf4_visit"]=pending.pop(epoch)
     output=work/"events.json"
     output.write_text(json.dumps(events,indent=2))
     info["events_sha256"]=digest(output)

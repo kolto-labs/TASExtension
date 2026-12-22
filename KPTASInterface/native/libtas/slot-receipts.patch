@@ -201,16 +201,26 @@ SPDX-License-Identifier: GPL-3.0-or-later
      /* Unvalidate the game pid */
      context->game_pid = 0;
  
-@@ -908,7 +937,7 @@
+@@ -908,7 +937,17 @@
          SaveStateList::backupMovies();
  
          /* wait on the game process to terminate */
 -        wait(nullptr);
 +        awaitChild(fork_pid, lastFrame);
++        // Only the managed guest supplies this private supervisor socket.
++        // Keep the next child out of the save tree until it is journalled.
++        if (const char* channel = std::getenv("KPTAS_RESTART_FD")) {
++            const int fd = std::atoi(channel);
++            char ack = 0;
++            if (fd < 3 || ::write(fd, "R", 1) != 1 ||
++                ::read(fd, &ack, 1) != 1 || ack != '+') {
++                std::_Exit(125);
++            }
++        }
  
          context->status = Context::RESTARTING;
          emit statusChanged(context->status);
-@@ -956,7 +985,7 @@
+@@ -956,7 +995,7 @@
      emit sharedConfigChanged();
  
      /* wait on the game process to terminate */

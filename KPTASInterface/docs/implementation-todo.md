@@ -74,6 +74,10 @@ The entries below supersede earlier limits only for the paths named. No builds, 
 | 28–30 | Field-level comparisons and verified PCM transport to optional host playback. | Independent game runs, hands-off qualification and synchronized review footage of the corrected route. |
 | 31–34 | Profile-specific object layouts and exact guest protocol admission. | Real runner fixtures, platform and build qualification, Steam K1 and K2 tables, reviewed transcriptions. |
 
+### Process boundaries and correction
+
+Source work for 03, 06, 12–16, 19, 24, 26 and 28 adds per-visit process attribution, positive cancellation predicates, scripted virtio restarts, an inter-process file manifest, early clean exit recovery and a completion receipt after the guest journal closes. See [process boundaries](machine.md#process-boundaries). The process log covers the launcher child. Wine helpers, unprompted crashes, title-specific cancellation predicates, arbitrary save starts and measured restart behavior remain open. No acceptance gates were run.
+
 ## P0 · Establish one execution path and remove misleading success signals
 
 - [ ] **01 · Select the integration baseline.** Inventory available native revisions and pair each client with its actual wire server and build. Reuse compatible fixes before editing legacy C. Document which artifacts ship and resolve the language and directory differences from D7. Keep unsupported pairs from negotiating successfully.

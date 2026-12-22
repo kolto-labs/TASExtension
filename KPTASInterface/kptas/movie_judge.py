@@ -170,6 +170,8 @@ def judge(ctx,args):
             if (run.get("unconfirmed_children")!=0 or not run.get("epochs_sha256")
                     or not run.get("process_starts")):
                 missing.append(f"{path.name}: process receipts")
+            if run.get("process_problems") or run.get("unobserved_processes"):
+                missing.append(f"{path.name}: incomplete process boundaries or abnormal exit")
             if not run["presentation"]["audio"]:
                 missing.append(f"{path.name}: audio")
             if run.get("signals_sha256"):
@@ -187,10 +189,7 @@ def judge(ctx,args):
                     event=span.get("event")
                     if not event:
                         continue
-                    if event["name"]=="alive":
-                        missing.append(f"{path.name}: no positive cancellation observation")
-                        continue
-                    name="proc.down" if event["name"]=="exit" else event["name"]
+                    name={"exit":"proc.down","alive":"exit.cancelled"}.get(event["name"],event["name"])
                     if name not in ("proc.up","proc.down") and not a["pin"].get("signals"):
                         missing.append(f"{path.name}: no predicate for {name}")
                         continue
@@ -198,6 +197,8 @@ def judge(ctx,args):
                         value=observed[cursor]
                         cursor+=1
                         if (value["name"]==name and value["epoch"]==event["epoch"]
+                                and (name!="exit.cancelled" or value.get("after_altf4_visit"))
+                                and (name!="proc.down" or value.get("exit")==0)
                                 and value.get("arg")==event.get("arg")
                                 and value["frame"]>=span["start"]):
                             break

@@ -182,6 +182,7 @@ MODULES = r"""
 local mapsLog = assert(io.open("@PATH@","w"))
 mapsLog:setvbuf("line")
 local lastPid, mappedFiles = nil,{}
+callback.onStartup(function() lastPid,mappedFiles = nil,{} end)
 callback.onFrame(function()
     if not runtime.gamePid then return end
     local pid,n = runtime.gamePid(),movie.currentFrame()

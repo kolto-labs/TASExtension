@@ -94,7 +94,7 @@ def runtime_env(ctx, cfg, wine, work=None):
                LP_NUM_THREADS="1", WINEDLLOVERRIDES="dinput8=b;mscoree,mshtml=")
     if cfg["game"]["display"] != "auto":
         env["DISPLAY"] = cfg["game"]["display"]
-    for key in ("KPTAS_JOIN_WORKERS","KPTAS_MOVIE_TRACE","KPTAS_PORT", "KPTAS_SESSION", "KPTAS_CLOCK", "KPTAS_EPOCH_LOG","LD_PRELOAD","LD_AUDIT"):
+    for key in ("KPTAS_RESTART_FD","KPTAS_JOIN_WORKERS","KPTAS_MOVIE_TRACE","KPTAS_PORT", "KPTAS_SESSION", "KPTAS_CLOCK", "KPTAS_EPOCH_LOG","LD_PRELOAD","LD_AUDIT"):
         env.pop(key, None)
     prefix = cfg["game"]["wineprefix"]
     if prefix:
@@ -214,7 +214,10 @@ local keys, buttons = {{{symbols}}}, {{"lmb","mmb","rmb"}}
 local lastInput = ""
 local frontend = assert(io.open("{lua_path(work / 'frontend.tsv')}","w"))
 frontend:setvbuf("line")
-local visit = 0
+local visit,processEpoch = 0,-1
+local processVisits = assert(io.open("{lua_path(work / 'process-visits.tsv')}","w"))
+processVisits:setvbuf("line")
+callback.onStartup(function() processEpoch = processEpoch+1 end)
 callback.onInput(function(){correction}
     if movie.currentFrame() >= {count if count else 2**53} then return end
     local held = {{}}
@@ -241,6 +244,7 @@ callback.onFrame(function()
     -- The quit request can cause another boundary after the last input.
     if n >= {count if count else 2**53} then return end
     visit = visit + 1
+    processVisits:write(visit,"\\t",n,"\\t",processEpoch,"\\t",runtime.gamePid and runtime.gamePid() or "?","\\n")
     local sec, ns = movie.time()
     journal:write(string.format("%d\\t%d\\t%d\\t%d\\t%d\\n",
         n, sec, ns, movie.isDraw(), movie.status()))
@@ -509,7 +513,9 @@ def session_command(ctx, args):
             launch.recover = "head"
             launch.pause_at = resume["target"]
         try:
-            result = _session(ctx,launch,resume)
+            from contextlib import ExitStack
+            with ExitStack() as resources:
+                result = _session(ctx,launch,resume,resources)
         except BaseException:
             if resume:
                 atomic(resume["control"]/"status.json",json.dumps(dict(state="closed")))
@@ -522,7 +528,7 @@ def session_command(ctx, args):
         resume = result
 
 
-def _session(ctx,args,resume):
+def _session(ctx,args,resume,resources):
     from .movie_trace import score_map, load_map, seal_trace, media_index
     source = args.source
     frozen = None
@@ -785,7 +791,7 @@ def _session(ctx,args,resume):
             info["actions_sha256"] = digest(work / "actions.tsv")
         elif guest:
             from .machine_guest import start
-            result = start(info,work,argv,env,game.parent)
+            result = resources.enter_context(start(info,work,argv,env,game.parent))
         else:
             result = subprocess.run(argv, env=env, cwd=game.parent)
         info["exit_code"] = result.returncode
@@ -843,6 +849,8 @@ def _session(ctx,args,resume):
             movie_media.seal(work,info)
         movie_world.modules(work,info)
         movie_signals.seal(work,info,signals)
+        if guest and (not info.get("process_starts") or info["process_problems"] or info["unobserved_processes"]):
+            raise TelosError("incomplete guest process history")
         seal_trace(work,info)
         if args.capture:
             info["presentation"] = media_index(work)

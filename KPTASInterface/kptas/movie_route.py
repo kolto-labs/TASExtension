@@ -18,6 +18,8 @@ def freeze(ctx, args):
         previous=read_manifest(trace)
         if not previous.get("complete_linear_playback") or previous.get("status")!="finished":
             raise TelosError("event resolution needs a complete linear source")
+        if previous.get("process_problems") or previous.get("unobserved_processes"):
+            raise TelosError("process evidence is incomplete or abnormal")
         trace=trace/"events.json"
         if digest(trace)!=previous.get("events_sha256"):
             raise TelosError("event history changed")
@@ -43,8 +45,15 @@ def freeze(ctx, args):
                         if isinstance(item,Sync):
                             if candidate["name"]==item.event and candidate.get("arg")==item.arg:
                                 break
-                        elif candidate["name"]=="proc.down" and "exit" in item.outcome.split("|"):
+                        elif candidate["name"]=="proc.down" and candidate.get("exit")==0:
+                            if "exit" not in item.outcome.split("|"):
+                                raise TelosError(f"process exited at line {item.line}")
                             evidence[index]=dict(candidate,name="exit")
+                            break
+                        elif candidate["name"]=="exit.cancelled" and candidate.get("after_altf4_visit"):
+                            if "alive" not in item.outcome.split("|"):
+                                raise TelosError(f"exit was cancelled at line {item.line}")
+                            evidence[index]=dict(candidate,name="alive")
                             break
                     index+=1
             if index >= len(evidence):

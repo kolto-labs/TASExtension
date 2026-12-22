@@ -63,8 +63,8 @@ def seal_trace(work, info):
     info["frontend_sha256"] = digest(inputs)
     # Preserve multiple input callbacks per visit and allow missing ones.
     visits = work/"visits.tsv"
-    with (work/"frames.tsv").open() as frames, visits.open("x") as out:
-        out.write("visit\tframe\titem\toffset\tprojected_epoch\treturn_count\tdraw\tsec\tnsec\n")
+    with (work/"frames.tsv").open() as frames, visits.open("x") as out, (work/"process-visits.tsv").open() as processes:
+        out.write("visit\tframe\titem\toffset\tprojected_epoch\treturn_count\tdraw\tsec\tnsec\tobserved_epoch\n")
         last, returns = -1, 0
         for i,line in enumerate(frames,1):
             frame,sec,ns,draw,status = map(int,line.split())
@@ -73,7 +73,15 @@ def seal_trace(work, info):
             j = bisect_right(starts,frame)-1
             span = spans[j] if j>=0 and frame<spans[j]["end"] else None
             slot = (span["item"],frame-span["start"],span["next_epoch"]-int(span["kind"]=="Relaunch")) if span else ("-","-","-")
-            print(i,frame,*slot,returns,draw,sec,ns,sep="\t",file=out)
+            process = next(processes,"").split()
+            if len(process)!=4 or process[:2]!=[str(i),str(frame)]:
+                raise TelosError("process and frame visit journals differ")
+            observed = process[2] if info.get("processes_sha256") else "-"
+            if observed!="-" and span and int(observed)!=slot[2]:
+                raise TelosError(f"unexpected process for score item {slot[0]} at visit {i}")
+            print(i,frame,*slot,returns,draw,sec,ns,observed,sep="\t",file=out)
+        if next(processes,None):
+            raise TelosError("extra process visit")
     info.update(visits_sha256=digest(visits),trace_schema=SCHEMA,
                 unavailable=["engine_gate","subtick","game_input_poll","exact_video_join"])
     if info.get("engine"):
@@ -158,7 +166,12 @@ def route_index(work,info,file):
                 if not row or len(row)>1026:
                     raise TelosError("oversized or missing movie row")
                 try:
-                    hz,note=read_frame(row.decode("ascii").strip(),rate)
+                    text = row.decode("ascii").strip()
+                    if text.startswith("|FR|"):
+                        hz,_ = read_frame(text[3:],rate)
+                        note = "Restart game"
+                    else:
+                        hz,note=read_frame(text,rate)
                 except ValueError:
                     hz,note=None,"opaque input · "+row.hex()
                 chunk.append([now,hz,note])
