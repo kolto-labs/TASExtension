@@ -32,7 +32,7 @@
 u32 g_di_reads_kbd, g_di_reads_mouse;
 
 static void q_push(didev_t *d, u32 ofs, u32 data, u32 ts) {
-    if (d->qn >= QCAP) return;
+    if (d->qn >= QCAP) { journal_drop(); return; }
     didod_t *e = &d->q[(d->qh + d->qn) % QCAP];
     e->ofs = ofs; e->data = data; e->ts = ts; e->seq = ++g_seq; e->app = 0;
     d->qn++;
@@ -133,6 +133,7 @@ static HRESULT WINAPI dv_GetDeviceState(void *s, DWORD cb, void *out) {
         for (u32 i = 12; i < cb && i < 20; i++) o[i] = g_btn[(i - 12) & 3];
         g_acc_x = g_acc_y = g_acc_z = 0;
     }
+    journal_poll(d->kind, 0, 0, 1, out, cb);
     return DI_OK;
 }
 static HRESULT WINAPI dv_GetDeviceData(void *s, DWORD cbrec, void *recs, DWORD *inout, DWORD flags) {
@@ -141,6 +142,7 @@ static HRESULT WINAPI dv_GetDeviceData(void *s, DWORD cbrec, void *recs, DWORD *
     if (d->kind == 1) g_di_reads_kbd++;
     u32 want = *inout;
     u32 k = want < d->qn ? want : d->qn;
+    if (recs && (cbrec < 16 || cbrec > 20)) return DIERR_INVALIDPARAM;
     if (recs) {
         u8 *o = (u8 *)recs;
         for (u32 i = 0; i < k; i++) {
@@ -149,6 +151,7 @@ static HRESULT WINAPI dv_GetDeviceData(void *s, DWORD cbrec, void *recs, DWORD *
         }
     }
     if (!(flags & DIGDD_PEEK)) { d->qh = (d->qh + k) % QCAP; d->qn -= k; }
+    journal_poll(d->kind, recs ? 1 : 2, flags, k, recs, recs ? k * cbrec : 0);
     *inout = k;
     return DI_OK;
 }

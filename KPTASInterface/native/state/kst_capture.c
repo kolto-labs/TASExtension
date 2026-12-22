@@ -362,6 +362,10 @@ static void capture(u64 tick, int sweep) {
         K->mark_lo = KST_NONE;
         K->mark_hi = 0;
     }
+    if (sweep) {
+        kst_audit_result audit;
+        if (!kst_audit(&audit)) kst_fatal("keyframe failed full virtual memory audit");
+    }
     kst__emit_close(tick, (u16)(sweep ? KST_F_FULL : 0));
     u64 t3 = kst_qpc();
     kst__compute_root();

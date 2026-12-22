@@ -341,6 +341,8 @@ class ShimBackend:
             raise BackendError(f"shim speaks {hello.get('proto')!r}, not {WIRE_PROTO}")
         if hello.get("caps", {}).get("wire_revision") != 3:
             raise BackendError("incompatible shim, rebuild the paired wire revision 3 DLL")
+        if hello["caps"].get("poll_schema") != 1:
+            raise BackendError("rebuild the paired shim with DirectInput poll tracing")
         if self.environment_pin is not None:
             for key in ("exe_sha256", "shim_sha256"):
                 expected = getattr(self.environment_pin, key)
@@ -392,6 +394,14 @@ class ShimBackend:
                                 or not 0 <= fields["st"] <= self.cfg["tick"]["max_subticks"]
                                 or not 0 <= fields["sp"] <= 65535):
                             raise ValueError("invalid tick, pass count or device digest")
+                        if fields["poll_loss"] != 0 or not isinstance(fields["polls"], list):
+                            raise ValueError("incomplete input poll sequence")
+                        for sub, device, mode, flags, count, size, stamp in fields["polls"]:
+                            if (not all(type(v) is int and 0 <= v <= 0xffffffff
+                                        for v in (sub, device, mode, flags, count, size))
+                                    or device not in (1, 2) or mode not in (0, 1, 2)
+                                    or len(bytes.fromhex(stamp)) != 16):
+                                raise ValueError("invalid DirectInput poll")
                     except (KeyError, ValueError, TypeError) as exc:
                         raise BackendError(f"invalid native journal at tick {rec.tick}: {exc}") from exc
                     self.next_journal_tick += 1
@@ -463,7 +473,9 @@ class ShimBackend:
             raise BackendError(f"missing or inconsistent ring journal at tick {rep.tick}")
         if rep.subticks > self.cfg["tick"]["max_subticks"]:
             raise BackendError(f"subtick limit exceeded at tick {rep.tick}")
-        self._events.extend(rep.events)
+        for event in rep.events:
+            if event not in self._events:
+                self._events.append(event)
         self._tick = rep.tick
         return rep
 
@@ -505,6 +517,10 @@ class ShimBackend:
         assert self.session_dir is not None
         self._seq += 1
         path = self.session_dir / f"restore-{self._seq:06d}.rec"
+        from .staging import batches
+        from kptas.types import RecordFlag
+        if self._pending:
+            raise BackendError("drain recorded ticks before restore")
         n = write_records(path, pages)
         t0 = time.perf_counter_ns()
         res = self._call("restore", {"tick": tick, "root": root.hex(), "path": win_path(path, self._wine)},
@@ -514,6 +530,10 @@ class ShimBackend:
         ok = (bool(res.get("verified")) and res.get("root") == root.hex()
               and int(res.get("tick", tick)) == tick)
         if ok:
+            restored = list(batches(self.records()))
+            if (len(restored)!=1 or restored[0][0]!=tick or restored[0][3].flags!=RecordFlag.RESTORE
+                    or restored[0][2].data):
+                raise BackendError("missing or invalid restore transaction")
             self.next_journal_tick = tick + 1
         from_tick, self._tick = self._tick, int(res.get("tick", tick))
         return Receipt(kind="seek", result="pass" if ok else "fail", from_tick=from_tick,

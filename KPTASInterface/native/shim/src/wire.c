@@ -25,7 +25,7 @@ static u8 *g_scratch;
 
 static char g_tier[16] = "lab";
 static int g_tier_locked;
-static int g_sub_tick = 0;
+static int g_sub_tick, g_sub_event, g_sub_watch, g_sub_log, g_sub_desync;
 static i64 g_start_id = -1, g_step_id = -1, g_wait_id = -1;
 static u64 g_step_left;
 static char g_wait_event[32];
@@ -35,9 +35,10 @@ static int g_release;
 static input_t g_input;          /* held input for the running request */
 static char g_req_note[256] = ".";
 static int g_first_tick;
-static int hello_ok, clock_ok, capture_ok, paired;
+static int hello_ok, clock_ok, capture_ok;
 static u32 g_verbclass_tick, g_verbclass_acc;
-static u32 g_events_step;       /* bit0 load.done */
+static u64 load_ticks[1024];
+static u32 g_events_step;
 static u32 g_last_load_done;
 static u8 g_last_jdig[32];
 
@@ -61,7 +62,7 @@ static int send_all(const char *p, u32 n) {
 void wire_send_line(buf_t *b) {
     if (g_sock == INVALID_SOCKET) return;
     b_ch(b, '\n');
-    if (b->overflow) slog("wire: line overflow (%u bytes)", b->n);
+    if (b->overflow || b->n > (1u << 20)) kst_fatal("wire line overflow");
     if (!send_all(b->p, b->n)) {
         slog("wire: send failed, peer gone; terminating");
         TerminateProcess(GetCurrentProcess(), 3);
@@ -157,9 +158,10 @@ static void reply_err(i64 id, const char *code, const char *msg) {
 
 static void step_report(buf_t *b, int waited) {
     b_str(b, "{\"epoch\":1,\"events\":[");
-    if (g_events_step & 1) {
+    for (u32 i = 0; i < g_events_step; i++) {
+        if (i) b_ch(b, ',');
         b_str(b, "{\"name\":\"load.done\",\"tick\":");
-        b_u64(b, g_gate.tick);
+        b_u64(b, load_ticks[i]);
         b_ch(b, '}');
     }
     b_str(b, "],\"journal\":\"");
@@ -243,7 +245,7 @@ static void do_hello(i64 id) {
     reply_begin(&b, id);
     b_str(&b, "{\"build\":\"k1_gog_103\",\"caps\":{\"capture\":true,\"clock\":[\"virtual\"],\"context\":\"fiber\"");
     b_str(&b, ",\"dinput\":\"virtual_device\",\"gl_names\":\"virtual\",\"handles\":\"virtual\",\"heap\":\"arena\"");
-    b_str(&b, ",\"messages\":\"interpose\",\"restore\":false,\"wire_revision\":3,\"tier_ceiling\":\"lab\",\"clock_modes\":[\"virtual\"],\"fiber\":true,\"ring\":true,\"input_paths\":[\"dinput\"],\"thread_models\":[\"slots\"],\"tick_source\":\"winmain_loop_head\",\"threads\":\"slots_serial\"}");
+    b_str(&b, ",\"messages\":\"interpose\",\"restore\":false,\"poll_schema\":1,\"wire_revision\":3,\"tier_ceiling\":\"lab\",\"clock_modes\":[\"virtual\"],\"fiber\":true,\"ring\":true,\"input_paths\":[\"dinput\"],\"thread_models\":[\"slots\"],\"tick_source\":\"winmain_loop_head\",\"threads\":\"slots_serial\"}");
     b_str(&b, ",\"epoch\":1,\"exe_sha256\":\"");
     if (ok2) b_hex(&b, exe_sha, 32);
     b_str(&b, "\",\"hooks\":");
@@ -406,6 +408,88 @@ static int event_fired(void) {
     return 0;
 }
 
+/* Read-only, gate-sampled watches. Never retain a pointer into the JSON pool. */
+typedef struct {
+    char id[65];
+    u32 address, size;
+    u8 comparison[64], prior[64];
+    int test, matched;
+} gate_watch;
+static gate_watch watches[32];
+
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c-'0';
+    if (c >= 'a' && c <= 'f') return c-'a'+10;
+    if (c >= 'A' && c <= 'F') return c-'A'+10;
+    return -1;
+}
+
+static void configure_watch(i64 rid, jnode *args, int remove) {
+    const char *id = jstr(jget(args,"id"),"");
+    if (!*id || strlen(id)>64) { reply_err(rid,"bad_args","watch id"); return; }
+    gate_watch *slot = NULL;
+    for (int i=0; i<32; i++) {
+        if (k_streq(watches[i].id,id)) { slot=&watches[i]; break; }
+        if (!slot && !watches[i].id[0]) slot=&watches[i];
+    }
+    if (!slot) { reply_err(rid,"bad_args","watch capacity"); return; }
+    gate_watch w = {0};
+    if (!remove) {
+        i64 address=jint(jget(args,"addr"),0), size=jint(jget(args,"len"),0);
+        if (size<1 || size>64 || address<65536 || address>0x7fffffff-size ||
+            IsBadReadPtr((const void *)(uintptr_t)address,(u32)size)) {
+            reply_err(rid,"bad_args","unreadable watch range"); return;
+        }
+        w.address=(u32)address; w.size=(u32)size;
+        memcpy(w.id,id,strlen(id)+1);
+        const char *cond=jstr(jget(args,"cond"),"");
+        if (!k_streq(cond,"change")) {
+            if (strlen(cond)!=3+2*w.size || (memcmp(cond,"eq:",3) && memcmp(cond,"ne:",3))) {
+                reply_err(rid,"bad_args","watch condition"); return;
+            }
+            w.test=cond[0]=='e' ? 1 : 2;
+            for (u32 i=0;i<w.size;i++) {
+                int hi=hex_nibble(cond[3+2*i]),lo=hex_nibble(cond[4+2*i]);
+                if (hi<0 || lo<0) { reply_err(rid,"bad_args","watch hex"); return; }
+                w.comparison[i]=(u8)((hi<<4)|lo);
+            }
+        }
+        memcpy(w.prior,(const void *)(uintptr_t)w.address,w.size);
+    }
+    *slot=w;
+    if (!remove) g_sub_watch=1;
+    g_verbclass_tick |= VC_READ;
+    buf_t b;
+    reply_begin(&b,rid); b_str(&b,"{}"); reply_end(&b);
+}
+
+static int sample_watches(void) {
+    int stop = 0;
+    for (u32 i=0;i<32;i++) {
+        gate_watch *w=&watches[i];
+        if (!w->id[0]) continue;
+        g_verbclass_tick |= VC_READ;
+        const void *p=(const void *)(uintptr_t)w->address;
+        if (IsBadReadPtr(p,w->size)) kst_fatal("watch mapping lost");
+        int diff=memcmp(p,w->comparison,w->size)!=0;
+        int match=w->test==1 ? !diff : diff;
+        int hit=w->test ? (match && !w->matched) : (memcmp(p,w->prior,w->size)!=0);
+        w->matched=match;
+        memcpy(w->prior,p,w->size);
+        if (!hit) continue;
+        stop=g_sub_watch;
+        if (g_sub_watch && g_wire_ok) {
+            buf_t b;
+            b_init(&b,g_out,OBUF);
+            b_str(&b,"{\"push\":\"watch.hit\",\"id\":"); b_jstr(&b,w->id);
+            b_str(&b,",\"tick\":"); b_u64(&b,g_gate.tick);
+            b_str(&b,",\"value\":\""); b_hex(&b,w->prior,w->size); b_str(&b,"\"}");
+            wire_send_line(&b);
+        }
+    }
+    return stop;
+}
+
 /* ---- dispatch ---- */
 static int verb_allowed(const char *v) {
     /* writes outside the game's own recorded states need an explicit lab lock;
@@ -427,8 +511,7 @@ static void handle(char *line, u32 len, int phase) {
     if (k_streq(verb, "hello")) {
         if (!k_streq(jstr(jget(args, "proto"), ""), PROTO)) { reply_err(id,"bad_args","protocol"); return; }
         if (hello_ok) { reply_err(id,"state","duplicate hello"); return; }
-        paired = jget(args, "wire_revision") != NULL;
-        if (paired && jint(jget(args,"wire_revision"),0) != 3) {
+        if (jint(jget(args,"wire_revision"),0) != 3) {
             reply_err(id,"unsupported","wire revision 3 required"); return;
         }
         hello_ok = 1;
@@ -445,7 +528,7 @@ static void handle(char *line, u32 len, int phase) {
         memcpy(g_tier, t, strlen(t) + 1);
         g_tier_locked = 1;
         reply_begin(&b, id);
-        b_str(&b, "{\"allow\":[\"hello\",\"tier.lock\",\"clock\",\"subscribe\",\"ring.attach\",\"capture\",\"start\",\"step\",\"input\",\"wait\",\"digest\",\"mem.read\",\"semantic.read\",\"gate\",\"restore\",\"verify\",\"stats\",\"bye\"");
+        b_str(&b, "{\"allow\":[\"hello\",\"tier.lock\",\"clock\",\"subscribe\",\"ring.attach\",\"capture\",\"start\",\"step\",\"input\",\"wait\",\"digest\",\"mem.read\",\"semantic.read\",\"watch\",\"watch.rm\",\"gate\",\"restore\",\"verify\",\"stats\",\"bye\"");
         if (k_streq(t, "lab")) b_str(&b, ",\"mem.write\"");
         b_str(&b, "],\"tier\":");
         b_jstr(&b, g_tier);
@@ -489,12 +572,25 @@ static void handle(char *line, u32 len, int phase) {
         reply_end(&b);
         return;
     }
+    if (k_streq(verb,"watch") || k_streq(verb,"watch.rm")) {
+        if (phase!=1) { reply_err(id,"state","watch needs a held gate"); return; }
+        configure_watch(id,args,k_streq(verb,"watch.rm")); return;
+    }
     if (k_streq(verb, "subscribe")) {
         jnode *t = jget(args, "topics");
-        g_sub_tick = 0;
-        if (t && t->type == J_ARR)
-            for (jnode *c = t->child; c; c = c->next)
-                if (k_streq(jstr(c, ""), "tick") || k_streq(jstr(c, ""), "journal")) g_sub_tick = 1;
+        if (!t || t->type!=J_ARR) { reply_err(id,"bad_args","topics array required"); return; }
+        int ticks=0, events=0, watch=0, logs=0, desync=0;
+        for (jnode *c=t->child; c; c=c->next) {
+            const char *topic=jstr(c,"");
+            if (k_streq(topic,"tick") || k_streq(topic,"journal")) ticks=1;
+            else if (k_streq(topic,"event")) events=1;
+            else if (k_streq(topic,"watch.hit")) watch=1;
+            else if (k_streq(topic,"log")) logs=1;
+            else if (k_streq(topic,"desync")) desync=1;
+            else { reply_err(id,"unsupported","unknown topic"); return; }
+        }
+        g_sub_tick=ticks; g_sub_event=events; g_sub_watch=watch;
+        g_sub_log=logs; g_sub_desync=desync;
         reply_begin(&b, id);
         b_str(&b, "{}");
         reply_end(&b);
@@ -503,7 +599,7 @@ static void handle(char *line, u32 len, int phase) {
     if (k_streq(verb, "start")) {
         if (phase != 0 || g_gate.started) { reply_err(id, "state", "already started"); return; }
         if (!clock_ok) { reply_err(id,"state","clock required"); return; }
-        if (paired && (!capture_ok || !kst_ring_attached())) {
+        if ((!capture_ok || !kst_ring_attached())) {
             reply_err(id,"state","ring and capture negotiation required"); return;
         }
         g_gate.started = 1;
@@ -520,6 +616,15 @@ static void handle(char *line, u32 len, int phase) {
     }
     if (k_streq(verb, "step") || k_streq(verb, "wait")) {
         if (phase != 1) { reply_err(id, "state", "step and wait run at the gate after start"); return; }
+        if (k_streq(verb, "wait")) {
+            if (!k_streq(jstr(jget(args, "event"), ""), "load.done")) {
+                reply_err(id, "unsupported", "only load.done is observable"); return;
+            }
+            i64 timeout = jint(jget(args, "timeout"), 1800);
+            if (timeout < 1 || timeout > 0x7fffffff) {
+                reply_err(id, "bad_args", "invalid wait timeout"); return;
+            }
+        }
         parse_input(args, &g_input);
         set_note(args);
         g_first_tick = jget(args, "first") ? (jget(args, "first")->type == J_BOOL ? (int)jget(args, "first")->num : 1) : 1;
@@ -561,7 +666,7 @@ static void handle(char *line, u32 len, int phase) {
         return;
     }
     if (k_streq(verb, "ring.attach")) {
-        if (g_gate.started || (paired && (!clock_ok || kst_ring_attached()))) {
+        if (g_gate.started || ((!clock_ok || kst_ring_attached()))) {
             reply_err(id,"state","ring attachment out of order"); return;
         }
         const char *path = jstr(jget(args, "path"), "");
@@ -580,7 +685,7 @@ static void handle(char *line, u32 len, int phase) {
     }
     if (k_streq(verb, "capture")) {
         if (g_gate.started) { reply_err(id, "state", "capture must be set before start"); return; }
-        if (paired && (!clock_ok || !kst_ring_attached())) {
+        if ((!clock_ok || !kst_ring_attached())) {
             reply_err(id,"state","ring required before capture"); return;
         }
         capture_ok = 1;
@@ -611,6 +716,9 @@ static void handle(char *line, u32 len, int phase) {
             u32 v = 0;
             for (int j = 0; j < 2; j++) {
                 char c = rh[i * 2 + j];
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+                    reply_err(id, "bad_args", "invalid restore root"); return;
+                }
                 v = (v << 4) | (u32)(c >= 'a' ? c - 'a' + 10 : c >= 'A' ? c - 'A' + 10 : c - '0');
             }
             root[i] = (u8)v;
@@ -623,7 +731,11 @@ static void handle(char *line, u32 len, int phase) {
         reply_begin(&b, id);
         b_raw(&b, rb.p, rb.n);
         reply_end(&b);
-        if (ok) g_verbclass_tick |= (1u << 9);
+        if (ok) {
+            g_last_load_done = g_load_done_count;
+            g_events_step = 0;
+            g_verbclass_tick |= (1u << 9);
+        }
         return;
     }
     if (k_streq(verb, "verify") || k_streq(verb, "stats")) {
@@ -644,6 +756,15 @@ static void handle(char *line, u32 len, int phase) {
         reply_begin(&b, id);
         state_audit_json(&b, expected);
         reply_end(&b);
+        if (expected && g_sub_desync) {
+            char hex[65];
+            b_init(&b,hex,sizeof hex); b_hex(&b,g_root,32); b_term(&b);
+            if (!k_streq(expected,hex)) {
+                b_init(&b,g_out,OBUF);
+                b_str(&b,"{\"push\":\"desync\",\"tick\":"); b_u64(&b,g_gate.tick);
+                b_str(&b,",\"root\":"); b_jstr(&b,hex); b_ch(&b,'}'); wire_send_line(&b);
+            }
+        }
         return;
     }
     if (k_streq(verb, "digest")) { do_digest(id, args); return; }
@@ -686,7 +807,12 @@ static void handle(char *line, u32 len, int phase) {
         TerminateProcess(GetCurrentProcess(), (UINT)code);
         return;
     }
-    reply_err(id, "unsupported", "verb not implemented in M1");
+    if (g_sub_log) {
+        b_init(&b,g_out,OBUF);
+        b_str(&b,"{\"push\":\"log\",\"message\":\"unsupported verb\",\"tick\":");
+        b_u64(&b,g_gate.tick); b_ch(&b,'}'); wire_send_line(&b);
+    }
+    reply_err(id, "unsupported", "verb not implemented on the native shim");
 }
 
 int wire_service(int phase) {
@@ -729,12 +855,24 @@ void wire_gate_hook(void) {
     u32 run_us = g_t_release.QuadPart ? (u32)((t0.QuadPart - g_t_release.QuadPart) * 1000000 / g_qpf_real.QuadPart) : 0;
     b_init(&j, g_jent, JBUF);
     journal_tick(&j, g_last_jdig);
+    if (j.overflow) kst_fatal("journal overflow");
     QueryPerformanceCounter(&t1);
     u32 jr_us = (u32)((t1.QuadPart - t0.QuadPart) * 1000000 / g_qpf_real.QuadPart);
     b_term(&j);
     state_capture(g_gate.tick, j.p, j.n);
+    int watched = sample_watches();
     g_verbclass_acc |= g_verbclass_tick;
-    if (g_load_done_count != g_last_load_done) { g_events_step |= 1; g_last_load_done = g_load_done_count; }
+    while (g_load_done_count != g_last_load_done) {
+        if (g_events_step >= 1024) kst_fatal("too many load events in one step");
+        load_ticks[g_events_step++] = g_gate.tick;
+        if (g_sub_event) {
+            buf_t b;
+            b_init(&b,g_out,OBUF);
+            b_str(&b,"{\"push\":\"event\",\"name\":\"load.done\",\"tick\":");
+            b_u64(&b,g_gate.tick); b_ch(&b,'}'); wire_send_line(&b);
+        }
+        g_last_load_done++;
+    }
 
     if (g_wire_ok && g_sub_tick) {
         buf_t b;
@@ -771,7 +909,7 @@ void wire_gate_hook(void) {
         reply_end(&b);
         g_start_id = -1;
     } else if (g_step_id >= 0) {
-        if (--g_step_left == 0) {
+        if (--g_step_left == 0 || watched) {
             buf_t b;
             reply_begin(&b, g_step_id);
             step_report(&b, -1);
@@ -780,7 +918,7 @@ void wire_gate_hook(void) {
         } else hold = 0;
     } else if (g_wait_id >= 0) {
         int fired = event_fired();
-        if (fired || g_gate.tick >= g_wait_deadline) {
+        if (fired || watched || g_gate.tick >= g_wait_deadline) {
             buf_t b;
             reply_begin(&b, g_wait_id);
             step_report(&b, (int)(g_gate.tick - g_wait_begin));

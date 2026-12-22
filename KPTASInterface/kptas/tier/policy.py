@@ -137,6 +137,8 @@ def assess(b: Bundle, cfg: Mapping[str, Any] | None = None) -> Assessment:
     if not seal:
         checks.append("unsealed: the tier is final only when the run is sealed")
     why = []
+    if backend=="handsoff":
+        why.append("wall-clock evidence requires separate manual review")
     if backend in ("pysim", "simgame"):
         why.append("simulator receipts cannot qualify game playback")
     if not seal:
@@ -247,6 +249,8 @@ def judge(b: Bundle, cfg: Mapping[str, Any], log: Callable[[str], None] | None =
     from kptas.telos.textview import tick_differs
 
     log = log or (lambda s: print(f"telos: {s}", file=sys.stderr, flush=True))
+    if backend_of(b.env)=="handsoff":
+        raise TelosError("review hands-off marker images and loader evidence separately")
     have = pin_env(cfg)
     key = b.env.key()
     if have.key() != key:

@@ -262,6 +262,12 @@ def consumer(ring: Ring, store: Store, stop: threading.Event, verify: bool):
                     pages.append((mclass, flags, prot, vaddr, h, data if flags & F_DATA else None))
                     batch.update(bytes([REC_PAGE]) + struct.pack("<I", vaddr) + h)
                 elif kind == REC_JOURNAL:
+                    if hashlib.blake2s(data,digest_size=16).digest()!=h:
+                        raise RuntimeError(f"journal digest mismatch at tick {tick}")
+                    if data:
+                        entry=json.loads(data)
+                        if entry["tick"]!=tick or entry["poll_loss"]:
+                            raise RuntimeError(f"incomplete device journal at tick {tick}")
                     batch.update(bytes([REC_JOURNAL]) + struct.pack("<I", 0) + h)
                 elif kind == REC_TICK_END:
                     if verify and batch.digest() != h:
@@ -506,7 +512,9 @@ def cmd_run(a) -> int:
     rc = 0
     report = {"targets": targets, "continue": cont, "restores": []}
     try:
-        hello = w.call("hello", {"proto": "kptas-wire/1"}, timeout=60)
+        hello = w.call("hello", {"proto": "kptas-wire/1","wire_revision":3}, timeout=60)
+        if hello["caps"].get("wire_revision") != 3 or hello["caps"].get("poll_schema") != 1:
+            raise RuntimeError("rebuild the paired native shim")
         (a.session / "hello.json").write_text(json.dumps(hello, indent=1, sort_keys=True))
         print(f"hello: shim={hello['shim']} caps={hello['caps']} hooks={len(hello['hooks'])}")
         if a.tier_probe:
@@ -528,9 +536,13 @@ def cmd_run(a) -> int:
                 report["tier_probe_tas"] = str(e)
             print(f"tier probe (tas): mem.write -> {report['tier_probe_tas']}")
         w.call("clock", {"mode": "virtual", "hz": a.hz, "qpf_hz": a.qpf, "uptime0_ms": a.uptime0,
-                         "initial_ft": FT_2004_02_12, "initial_realtime": "2004-02-12T00:00:00Z"})
-        print("ring.attach:", w.call("ring.attach", {"path": winpath(ring_path), "mb": a.ring_mb}))
-        w.call("capture", {"enabled": True})
+                         "initial_realtime": FT_2004_02_12})
+        ack = w.call("ring.attach", {"path":winpath(ring_path.resolve()), "mb":a.ring_mb})
+        if ack["capacity"] != ring.cap:
+            raise RuntimeError("ring capacity mismatch")
+        capture = w.call("capture", {"enabled":True})
+        if not capture["enabled"] or not capture["ring"]:
+            raise RuntimeError("page capture unavailable")
         w.call("subscribe", {"topics": ["tick"]})
         r = w.call("start", {}, timeout=a.boot_timeout)
         print(f"start: tick {r['tick']} root={r['state_root'][:16] if r['state_root'] else None} "

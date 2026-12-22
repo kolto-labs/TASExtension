@@ -291,6 +291,8 @@ class BundleSink:
                 self.epoch_seen, self.pmap = report.epoch, None
             journal = jrec.data if jrec is not None else b""
             meta = _journal_fields(journal)
+            if end is not None and end.flags & RecordFlag.RESTORE:
+                raise RunError("restore transaction cannot be recorded as a game tick")
             if end is not None and end.flags & RecordFlag.JOURNAL_ONLY:
                 if pages or not journal:
                     raise RunError(f"tick {t}: invalid journal-only batch")
@@ -332,7 +334,7 @@ class BundleSink:
                 server_passes=meta.get("server_passes", report.server_passes if last else 1),
                 subticks=sub, flags=flags, reason=reason, state_root=root,
                 input_sha256=(bytes.fromhex(inp) if isinstance(inp, str) and len(inp) == 64
-                              else sha256(n.encode())),
+                              else NULL_DIGEST),
                 journal_sha256=(sha256(journal) if journal else
                                 report.journal_sha256 if last else NULL_DIGEST),
                 pages=refs, journal=journal)
@@ -453,13 +455,17 @@ class Supervisor:
         if self.backend is not None:
             raise TelosError("a backend is already open")
         if self.name == "simgame" and not self.attach_mode:
-            raise TelosError("bundled SimGame uses control files, attach a wire-compatible harness explicitly")
+            raise TelosError("use telos simgame-files for bundled SimGame or attach a wire-compatible harness")
         if self.name in PROCESS_BACKENDS:
             sess = session_dir(self.cfg, self.run_name) / f"epoch-{self.epoch + 1}"
             self.link = open_link(self.cfg, self.name, sess, attach=self.attach_mode,
                                   hz=self.hz, log=self.log)
         try:
             self.backend = self.factory(self.name, self.cfg, self.link)
+            if self.name=="handsoff" and hasattr(self.backend,"evidence_dir"):
+                root=getattr(getattr(self.sink,"bundle",None),"root",None)
+                if root is not None:
+                    self.backend.evidence_dir(root/"hands-off")
             self.caps = self.backend.attach(self.cfg, self.env)
             if self.caps is not None and self.caps.tier_ceiling < self.tier:
                 self.log(f"backend {self.name} tops out at {self.caps.tier_ceiling}; "
@@ -478,7 +484,7 @@ class Supervisor:
     def probe(self) -> Caps:
         """hello only: launch or attach, read caps, then shut down without starting."""
         if self.name == "simgame" and not self.attach_mode:
-            raise TelosError("bundled SimGame uses control files, attach a wire-compatible harness explicitly")
+            raise TelosError("use telos simgame-files for bundled SimGame or attach a wire-compatible harness")
         if self.name in PROCESS_BACKENDS:
             sess = session_dir(self.cfg, self.run_name) / "probe"
             self.link = open_link(self.cfg, self.name, sess, attach=self.attach_mode,
@@ -525,6 +531,8 @@ class Supervisor:
             try:
                 b.close()
             except Exception as e:
+                if self.name=="handsoff":
+                    raise
                 self.log(f"backend close: {e}")
         link, self.link = self.link, None
         return link.close() if link is not None else None
@@ -709,6 +717,8 @@ class Supervisor:
                 if rep is not None:
                     emit(rep, None)
             elif isinstance(item, Mark):
+                if self.name=="handsoff" and hasattr(self.backend,"marker"):
+                    self.backend.marker(item.name,self.tick)
                 if self.sink is not None:
                     self.sink.mark(item.name, self.tick)
             elif isinstance(item, SaveMs):

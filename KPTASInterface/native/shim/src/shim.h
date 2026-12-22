@@ -231,6 +231,8 @@ void journal_data_pages(u8 *out_digests, u32 *npages);
 void rand_count(u32 site);
 void srand_note(u32 site, u32 seed);
 void journal_tick_reset(void);
+void journal_poll(u32 device, u32 kind, u32 flags, u32 count, const void *data, u32 bytes);
+void journal_drop(void);
 extern char g_note[256];
 extern u8 g_input_hash[32];
 

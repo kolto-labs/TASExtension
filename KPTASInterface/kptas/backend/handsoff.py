@@ -9,6 +9,8 @@ the choice for every tool.
 from __future__ import annotations
 
 import hashlib
+import json
+from pathlib import Path
 import os
 import shlex
 import shutil
@@ -65,6 +67,8 @@ class HandsOff:
         self.window_name = window_name
         self.launch = launch
         self.command = list(command) if command else None
+        self.evidence = None
+        self.images = []
         self.dry_run = dry_run            # build commands without running them
         self.issued: list[list[str]] = []
         self.cfg: Mapping[str, Any] = {}
@@ -131,6 +135,37 @@ class HandsOff:
         self.wid = self._find_window()
         return self._caps
 
+    def evidence_dir(self, path):
+        self.evidence = path
+        path.mkdir(mode=0o700)
+
+    def marker(self,name,tick):
+        if not self.evidence:
+            return
+        image = self.frame()
+        if not image:
+            raise BackendError("missing hands-off marker image")
+        file = self.evidence/f"marker-{len(self.images)}.png"
+        file.write_bytes(image)
+        self.images.append(dict(name=name,tick=tick,epoch=self._epoch,file=file.name,
+                         sha256=hashlib.sha256(image).hexdigest(),wall_ns=time.monotonic_ns()))
+
+    def _seal_evidence(self):
+        log=self.evidence/"loader.log"
+        if not log.is_file():
+            raise BackendError("missing Wine loader evidence")
+        lines=[line.casefold() for line in log.read_text(errors="replace").splitlines()
+               if "loaddll" in line.casefold() and "loaded " in line.casefold()]
+        di=[line for line in lines if "dinput8.dll" in line]
+        suspect=[line for line in lines if any(s in line for s in ("libtas","kptas","phasor"))]
+        report=dict(format="stasis-hands-off/1",clock="wall",input="xdotool",
+                    builtin=bool(di) and all("builtin" in line for line in di),
+                    suspect_modules=suspect,markers=self.images,manual_review_required=True,
+                    loader_sha256=hashlib.sha256(log.read_bytes()).hexdigest())
+        (self.evidence/"evidence.json").write_text(json.dumps(report,indent=2))
+        if not report["builtin"] or suspect or not self.images:
+            raise BackendError("hands-off needs builtin dinput8 evidence, clean modules and review markers")
+
     def _launch(self) -> None:
         game = self.cfg.get("game", {})
         if self.command:
@@ -138,21 +173,28 @@ class HandsOff:
         else:
             if not game.get("dir"):
                 raise BackendError("game.dir is not set; nothing to launch")
-            gdir = os.path.expanduser(game["dir"])
+            gdir = os.path.abspath(os.path.expanduser(game["dir"]))
+            if not self.dry_run and any(p.name.casefold()=="dinput8.dll" for p in Path(gdir).iterdir()):
+                raise BackendError("hands-off requires a clean installation without dinput8.dll")
             wine = game.get("wine", "wine")
             envs = [f"DISPLAY={self.display}"]
             if game.get("wineprefix"):
                 envs.append(f"WINEPREFIX={os.path.expanduser(game['wineprefix'])}")
-            # hands-off runs Wine's builtin dinput8: no override, no proxy
-            argv = ["sh", "-c", 'cd "$1" && shift && exec "$@"', "sh", gdir, "env", "-u", "WINEDLLOVERRIDES",
+            envs.extend(["WINEDLLOVERRIDES=dinput8=b","WINEDEBUG=-all,+loaddll"])
+            argv = ["sh", "-c", 'cd "$1" && shift && exec "$@"', "sh", gdir, "env", "-u", "LD_PRELOAD", "-u", "LD_AUDIT",
                     *envs, *([wine] if wine else []), os.path.join(gdir, game.get("exe", "swkotor.exe"))]
         prefix = self.prefix if self.prefix is not None else (
             ["host-spawn"] if not shutil.which(argv[0]) and shutil.which("host-spawn") else [])
         cmd = [*prefix, *argv]
         self.issued.append(cmd)
         if not self.dry_run:
-            self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL, start_new_session=True)
+            log = (self.evidence/"loader.log").open("ab") if self.evidence else None
+            try:
+                self.proc = subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                        stderr=log or subprocess.DEVNULL,start_new_session=True)
+            finally:
+                if log:
+                    log.close()
 
     def _find_window(self, timeout_s: float = 60) -> str | None:
         if self.dry_run:
@@ -197,6 +239,8 @@ class HandsOff:
             except BackendError:
                 pass
         self.record_stop()
+        if self.evidence:
+            self._seal_evidence()
 
     # ------------------------------------------------------------------ input
 

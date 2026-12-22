@@ -23,7 +23,27 @@ static u32 g_rand_other;
 static u32 g_srand_n;
 static blake2s_t g_srand_h;
 
+/* Keep gate-relative order, including peeks, flushes and zero-length reads. */
+#define POLL_CAP 1024
+typedef struct { u32 field[6]; u8 digest[16]; } poll_tas_t;
+static poll_tas_t polls[POLL_CAP];
+static u32 poll_count, poll_loss;
+void journal_drop(void) { poll_loss++; }
+
+void journal_poll(u32 device, u32 kind, u32 flags, u32 count, const void *data, u32 bytes) {
+    if (poll_count == POLL_CAP || cur_rtid() != g_main_rtid) { journal_drop(); return; }
+    poll_tas_t *p = &polls[poll_count++];
+    p->field[0] = g_us_count;
+    p->field[1] = device;
+    p->field[2] = kind;
+    p->field[3] = flags;
+    p->field[4] = count;
+    p->field[5] = bytes;
+    blake2s128(bytes ? data : "", bytes, p->digest);
+}
+
 void journal_tick_reset(void) {
+    poll_count = 0;
     r_now++;
     r_used = 0;
     g_rand_other = 0;
@@ -154,6 +174,15 @@ void journal_tick(buf_t *b, u8 digest_out[32]) {
     b_str(b, ",\"msg\":{\"d\":\""); b_hex(b, d, 16);
     b_str(b, "\",\"n\":"); b_u64(b, g_msg_int_n);
     b_str(b, "},\"note\":"); b_jstr(b, g_note);
+    b_str(b, ",\"poll_loss\":"); b_u64(b, poll_loss);
+    b_str(b, ",\"polls\":[");
+    for (u32 i = 0; i < poll_count; i++) {
+        if (i) b_ch(b, ',');
+        b_ch(b, '[');
+        for (int j = 0; j < 6; j++) { b_u64(b, polls[i].field[j]); b_ch(b, ','); }
+        b_ch(b, '"'); b_hex(b, polls[i].digest, 16); b_str(b, "\"]");
+    }
+    b_ch(b, ']');
     sort_sites();
     u32 total = 0;
     for (u32 i = 0; i < r_used; i++) total += r_cnt[r_order[i]];

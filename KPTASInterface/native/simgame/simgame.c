@@ -344,6 +344,7 @@ static void do_restore(u64 now, u64 target) {
     kst_restore_stats rs;
     int ok = kst_restore_file(wp, target, H->first_root[target], &rs);
     u64 t2 = kst_qpc();
+    if (ok <= 0) kst_fatal("simulation restore failed");
     hist_truncate(target);
     H->restores++;
     if (!ok) H->restores_bad++;

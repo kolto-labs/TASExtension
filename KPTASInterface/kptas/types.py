@@ -396,6 +396,7 @@ class RecordFlag(enum.IntFlag):
     DECOMMIT = 0x0004       # PAGE: page not committed at this tick, no data
     SWEEP = 0x0008          # PAGE: emitted by a full sweep, not by write tracking
     RESTORE_POINT = 0x0100  # TICK_END: the gate predicate held
+    RESTORE = 0x0400        # Restore transaction, never a newly captured tick
     JOURNAL_ONLY = 0x0800   # No page capture at this boundary
     FULL = 0x0200           # TICK_END: the batch lists every sim page
 
@@ -448,7 +449,7 @@ class StagingRecord:
         if k is RecordKind.PAGE:
             _need(self.vaddr % PAGE_SIZE == 0, f"PAGE vaddr {self.vaddr:#x} not aligned")
             _need(self.mclass in tuple(MemClass), f"PAGE mclass {self.mclass} unknown")
-            _need(not (f & ~(_PAGE_FORMS | RecordFlag.SWEEP)), f"PAGE flags {int(f):#x} invalid")
+            _need(not (int(f) & ~int(_PAGE_FORMS | RecordFlag.SWEEP)), f"PAGE flags {int(f):#x} invalid")
             forms = f & _PAGE_FORMS
             _need(forms in (RecordFlag.DATA, RecordFlag.ZERO, RecordFlag.DECOMMIT),
                   "PAGE needs exactly one of DATA, ZERO, DECOMMIT")
@@ -464,7 +465,7 @@ class StagingRecord:
         elif k is RecordKind.TICK_END:
             _need(self.vaddr == 0 and self.mclass == 0 and self.prot == 0 and not self.data,
                   "TICK_END carries only tick, flags and the batch digest")
-            _need(f == RecordFlag.JOURNAL_ONLY or not (int(f) & ~int(RecordFlag.RESTORE_POINT | RecordFlag.FULL)),
+            _need(f in (RecordFlag.JOURNAL_ONLY,RecordFlag.RESTORE) or not (int(f) & ~int(RecordFlag.RESTORE_POINT | RecordFlag.FULL)),
                   f"TICK_END flags {int(f):#x} invalid")
         elif k is RecordKind.WRAP:
             _need(self.vaddr == 0 and self.mclass == 0 and self.prot == 0 and not self.data

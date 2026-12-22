@@ -254,5 +254,6 @@ int state_restore(u64 tick, const u8 root[32], const char *winpath, buf_t *out) 
     b_str(out, ",\"us_verify\":"); b_u64(out, rs.us_verify);
     b_str(out, ",\"us\":"); b_u64(out, us);
     b_str(out, "}");
-    return ok > 0 && tick_ok;
+    if (ok <= 0 || !tick_ok) kst_fatal("restore verification failed, cannot resume");
+    return 1;
 }

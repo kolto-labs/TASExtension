@@ -157,7 +157,13 @@ class Wire:
 
     def _push(self, msg: dict) -> None:
         if msg["push"] == "tick":
+            from kptas.types import RecordKind
+            for rec in self.ring.read():
+                if rec.kind == RecordKind.JOURNAL:
+                    self.entries[rec.tick] = json.loads(rec.data)
             entry = msg["entry"]
+            if self.entries.pop(msg["tick"],None) != entry or entry["poll_loss"]:
+                raise RuntimeError("missing or inconsistent device journal")
             self.journal.write(canon(entry) + "\n")
             self.sidelog.write(canon({k: v for k, v in msg.items() if k not in ("entry", "push")}) + "\n")
             self.ticks = msg["tick"] + 1
@@ -168,48 +174,44 @@ class Wire:
 
 # ---------------------------------------------------------------- score
 
-def note_args(note) -> dict:
-    from kptas.score import keys as K
-    from kptas.score.fmt import render
-    keys = sorted({K.dik(k) for tok in note.held for k in K.token_keys(tok)})
-    text = render(note).split(None, 1)
-    args = {"note": text[1] if len(text) > 1 else ".", "keys": keys, "buttons": list(note.buttons)}
-    mouse = {}
-    if note.mouse_abs is not None:
-        mouse["abs"] = list(note.mouse_abs)
-    if note.mouse_rel is not None:
-        mouse["rel"] = list(note.mouse_rel)
-    if mouse:
-        args["mouse"] = mouse
-    if note.wheel:
-        args["wheel"] = note.wheel
-    return args
-
-
 def play(w: Wire, score, a, marks: dict) -> None:
     from kptas.score import Mark, Note, Segment, Sync
+    from kptas.supervisor import merge_oneshots
+    from kptas.backend.shim import _step_input
+    pending = None
+    hz = a.hz
     for item in score.items:
         if isinstance(item, Note):
+            item = merge_oneshots(pending,item)
+            pending = None
             if item.count == 0:
+                pending = item
                 continue
-            args = note_args(item)
+            args = _step_input(item)
             args["n"] = item.count
             w.call("step", args)
             maybe_shot(w, a)
             if a.dump_at is not None and w.ticks - 1 >= a.dump_at and not a._dumped:
                 dump(w, a)
         elif isinstance(item, Sync):
+            if item.arg or item.event!="load.done" or pending:
+                raise RuntimeError("unsupported native wait or pending impulse")
             r = w.call("wait", {"event": item.event, "arg": item.arg,
                                 "timeout": item.timeout or 1800, "note": "."})
+            if not any(e["name"]==item.event for e in r["events"]):
+                raise RuntimeError(f"timeout at line {item.line} after {r['waited']} ticks")
             print(f"  @sync {item.event}: waited={r.get('waited')} tick={r['tick']}")
         elif isinstance(item, Segment):
-            if item.hz and item.hz != a.hz:
-                w.call("clock", {"mode": "virtual", "hz": item.hz, "qpf_hz": a.qpf,
+            if (item.hz or a.hz) != hz:
+                hz = item.hz or a.hz
+                w.call("clock", {"mode": "virtual", "hz": hz, "qpf_hz": a.qpf,
                                  "uptime0_ms": a.uptime0, "initial_ft": FT_2004_02_12})
         elif isinstance(item, Mark):
             marks[item.name] = w.ticks - 1
         else:
-            print(f"  skipped unsupported item: {item}")
+            raise RuntimeError(f"unsupported item: {item}")
+    if pending:
+        raise RuntimeError("unconsumed impulse")
 
 
 def read_spec(w: Wire, spec: str) -> str:
@@ -284,19 +286,32 @@ def cmd_run(a) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     marks = {}
     rc = 0
-    with open(out, "w") as jf, open(str(out) + ".side", "w") as sf:
+    from kptas.backend.staging import StagingRing
+    ring_path = a.session / "m1.ring"
+    with StagingRing.create(ring_path, 16 << 20) as ring, open(out, "w") as jf, open(str(out) + ".side", "w") as sf:
         w = Wire(conn, jf, sf)
         try:
-            hello = w.call("hello", {"proto": "kptas-wire/1"}, timeout=60)
+            hello = w.call("hello", {"proto": "kptas-wire/1","wire_revision":3}, timeout=60)
         except Exception:
             kill_wine(a.prefix)
             raise
         print(f"hello: shim={hello['shim']} text_sha256={hello['text_sha256'][:16]} "
               f"seed_hooked={hello['seed_hooked']} context={hello['caps']['context']} hooks={len(hello['hooks'])}")
+        if hello["caps"].get("wire_revision") != 3 or hello["caps"].get("poll_schema") != 1:
+            raise RuntimeError("rebuild the paired native shim")
         (a.session / "hello.json").write_text(json.dumps(hello, indent=1, sort_keys=True))
         w.call("tier.lock", {"tier": "tas"})
         w.call("clock", {"mode": "virtual", "hz": a.hz, "qpf_hz": a.qpf, "uptime0_ms": a.uptime0,
-                         "initial_ft": FT_2004_02_12, "initial_realtime": "2004-02-12T00:00:00Z"})
+                         "initial_realtime": FT_2004_02_12})
+        ack = w.call("ring.attach",{"path":winpath(ring_path.resolve()),"mb":16})
+        if ack["capacity"] != ring.capacity:
+            raise RuntimeError("ring capacity mismatch")
+        ring.set_consumer()
+        w.ring = ring
+        w.entries = {}
+        capture = w.call("capture",{"enabled":False})
+        if capture["enabled"] or not capture["ring"]:
+            raise RuntimeError("journal-only mode unavailable")
         w.call("subscribe", {"topics": ["tick"]})
         if a.start_delay:
             time.sleep(a.start_delay)   # diagnostics: lets a watchdog fire during CRT startup

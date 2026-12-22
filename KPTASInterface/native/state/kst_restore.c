@@ -80,19 +80,41 @@ static const char *apply_one(const rec_hdr *h, const u8 *data, kst_restore_stats
     return 0;
 }
 
+/* Validate the entire write set before the first mutation, including records
+ * which would otherwise be skipped because the old map already has that key. */
+static const char *admit_page(const rec_hdr *h, const u8 *bytes, u64 target, u32 *previous) {
+    u32 vpn = h->vaddr >> 12;
+    if (h->kind != KST_REC_PAGE || h->tick != target) return "wrong restore record identity";
+    if ((h->vaddr & (KST_PAGE - 1)) || vpn < K->vpn_lo || vpn >= K->vpn_hi ||
+        h->vaddr <= *previous) return "restore pages must be aligned, in range, sorted and unique";
+    *previous = h->vaddr;
+    pent *e = kst__pent(vpn);
+    if (!h->mclass || e->mclass != h->mclass) return "invalid restore class";
+    u8 key[16] = {0};
+    if (h->flags == KST_F_DECOMMIT) {
+        if (h->prot || h->dlen || h->mclass == KST_IMAGE_DATA) return "invalid decommit";
+    } else {
+        if (!kst__readable(h->prot)) return "unreadable restore protection";
+        if (h->flags == KST_F_ZERO && !h->dlen) memcpy(key, KST_ZERO_KEY, 16);
+        else if (h->flags == KST_F_DATA && h->dlen == KST_PAGE) kst_page_key(bytes, key);
+        else return "invalid restore payload";
+    }
+    return memcmp(key,h->hash,16) ? "restore page identity mismatch" : 0;
+}
+
 /* Apply the records in buf; returns the bytes consumed (whole records only). */
-static u32 apply_buf(const u8 *buf, u32 len, kst_restore_stats *st, int final) {
+static u32 apply_buf(const u8 *buf, u32 len, kst_restore_stats *st, int final, int write_pages, u32 *previous) {
     u32 off = 0;
     const char *err = 0;
     while (off < len && !err) {
         if (len - off < 40) { if (final) err = "truncated record header"; break; }
         const rec_hdr *h = (const rec_hdr *)(buf + off);
         if (h->magic[0] != 'S' || h->magic[1] != 'R') { err = "bad record magic"; break; }
+        if (h->dlen > KST_PAGE) { err = "oversized restore data"; break; }
         u32 size = 40 + ((h->dlen + 7) & ~7u);
         if (size > len - off) { if (final) err = "truncated record data"; break; }
-        if (h->kind == KST_REC_PAGE) err = apply_one(h, buf + off + 40, st);
-        else if (h->kind != KST_REC_JOURNAL && h->kind != KST_REC_TICK_END && h->kind != KST_REC_WRAP)
-            err = "unknown record kind";
+        err = admit_page(h, buf + off + 40, st->target, previous);
+        if (!err && write_pages) err = apply_one(h, buf + off + 40, st);
         off += size;
     }
     if (err) kst_fatal(err);   /* memory is partly written: never continue */
@@ -106,7 +128,10 @@ int kst_restore_records(const u8 *buf, u32 len, u64 target, const u8 expect_root
     st->target = target;
     if (!K->in_gate) kst_fatal("restore outside the gate");
     u64 t0 = kst_qpc();
-    apply_buf(buf, len, st, 1);
+    u32 previous = 0;
+    apply_buf(buf, len, st, 1, 0, &previous);
+    previous = 0;
+    apply_buf(buf, len, st, 1, 1, &previous);
     return restore_finish(target, expect_root, st, t0);
 }
 
@@ -117,22 +142,26 @@ int kst_restore_file(const WCHAR *path, u64 target, const u8 expect_root[32], ks
     st->target = target;
     if (!K->in_gate) kst_fatal("restore outside the gate");
     u64 t0 = kst_qpc();
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING,
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, 0);
     if (h == INVALID_HANDLE_VALUE) return -1;
     const u32 CAP = 1u << 20;
     static u8 *buf;
     if (!buf) buf = (u8 *)kst_core_alloc(CAP);
-    u32 have = 0;
-    for (;;) {
-        DWORD got = 0;
-        if (!ReadFile(h, buf + have, CAP - have, &got, 0)) { CloseHandle(h); kst_fatal("restore set read failed"); }
-        have += got;
-        int final = got == 0;
-        u32 used = apply_buf(buf, have, st, final);
-        memmove(buf, buf + used, have - used);
-        have -= used;
-        if (final) break;
+    for (int write_pages = 0; write_pages <= 1; write_pages++) {
+        u32 have = 0, previous = 0;
+        if (write_pages && SetFilePointer(h, 0, NULL, FILE_BEGIN) != 0)
+            kst_fatal("cannot rewind restore file");
+        for (;;) {
+            DWORD got = 0;
+            if (!ReadFile(h, buf + have, CAP - have, &got, 0)) { CloseHandle(h); kst_fatal("restore set read failed"); }
+            have += got;
+            int final = got == 0;
+            u32 used = apply_buf(buf, have, st, final, write_pages, &previous);
+            memmove(buf, buf + used, have - used);
+            have -= used;
+            if (final) break;
+        }
     }
     CloseHandle(h);
     return restore_finish(target, expect_root, st, t0);
@@ -171,10 +200,12 @@ static int restore_finish(u64 target, const u8 expect_root[32], kst_restore_stat
         K->mark_lo = KST_NONE;
         K->mark_hi = 0;
     }
-    kst__emit_close(target, KST_F_RESTORE_POINT | KST_F_RESTORE);
     kst__compute_root();
     st->root_ok = expect_root ? !memcmp(K->root, expect_root, 32) : 1;
-    kst_audit(&st->audit);
+    int audited = kst_audit(&st->audit);
+    if (!audited || !st->root_ok || st->verify_bad)
+        kst_fatal("restore audit failed before batch commit");
+    kst__emit_close(target, KST_F_RESTORE);
     u64 t2 = kst_qpc();
     st->us_apply = kst_us(t1 - t0);
     st->us_verify = kst_us(t2 - t1);
