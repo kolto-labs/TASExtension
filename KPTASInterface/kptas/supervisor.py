@@ -291,6 +291,15 @@ class BundleSink:
                 self.epoch_seen, self.pmap = report.epoch, None
             journal = jrec.data if jrec is not None else b""
             meta = _journal_fields(journal)
+            if end is not None and end.flags & RecordFlag.JOURNAL_ONLY:
+                if pages or not journal:
+                    raise RunError(f"tick {t}: invalid journal-only batch")
+                end = None
+            if "in" in meta:
+                if not isinstance(meta.get("input"), str) or len(meta["input"]) != 64:
+                    raise RunError(f"tick {t}: mismatched native journal identity")
+                if t == report.tick and sha256(journal) != report.journal_sha256:
+                    raise RunError(f"tick {t}: wire and ring journal digests differ")
             refs = tuple(sorted((r.page_ref() for r in pages), key=lambda r: r.vaddr))
             payload = {r.vaddr: r.data for r in pages if r.data}
             root = NULL_DIGEST
@@ -380,7 +389,7 @@ def _journal_fields(journal: bytes) -> dict[str, Any]:
     for short, key in (("sp","server_passes"), ("st","subticks"), ("in","input")):
         if short in obj:
             obj.setdefault(key, obj[short])
-    return {k: obj[k] for k in ("server_passes", "subticks", "input") if k in obj}
+    return {k: obj[k] for k in ("server_passes", "subticks", "input", "in", "tick") if k in obj}
 
 
 BackendFactory = Callable[[str, Mapping[str, Any], "GameLink | None"], Any]

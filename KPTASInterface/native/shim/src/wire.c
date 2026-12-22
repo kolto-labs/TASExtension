@@ -35,7 +35,7 @@ static int g_release;
 static input_t g_input;          /* held input for the running request */
 static char g_req_note[256] = ".";
 static int g_first_tick;
-static int hello_ok, clock_ok;
+static int hello_ok, clock_ok, capture_ok, paired;
 static u32 g_verbclass_tick, g_verbclass_acc;
 static u32 g_events_step;       /* bit0 load.done */
 static u32 g_last_load_done;
@@ -243,7 +243,7 @@ static void do_hello(i64 id) {
     reply_begin(&b, id);
     b_str(&b, "{\"build\":\"k1_gog_103\",\"caps\":{\"capture\":true,\"clock\":[\"virtual\"],\"context\":\"fiber\"");
     b_str(&b, ",\"dinput\":\"virtual_device\",\"gl_names\":\"virtual\",\"handles\":\"virtual\",\"heap\":\"arena\"");
-    b_str(&b, ",\"messages\":\"interpose\",\"restore\":false,\"wire_revision\":2,\"tier_ceiling\":\"lab\",\"clock_modes\":[\"virtual\"],\"fiber\":true,\"ring\":true,\"input_paths\":[\"dinput\"],\"thread_models\":[\"slots\"],\"tick_source\":\"winmain_loop_head\",\"threads\":\"slots_serial\"}");
+    b_str(&b, ",\"messages\":\"interpose\",\"restore\":false,\"wire_revision\":3,\"tier_ceiling\":\"lab\",\"clock_modes\":[\"virtual\"],\"fiber\":true,\"ring\":true,\"input_paths\":[\"dinput\"],\"thread_models\":[\"slots\"],\"tick_source\":\"winmain_loop_head\",\"threads\":\"slots_serial\"}");
     b_str(&b, ",\"epoch\":1,\"exe_sha256\":\"");
     if (ok2) b_hex(&b, exe_sha, 32);
     b_str(&b, "\",\"hooks\":");
@@ -426,6 +426,11 @@ static void handle(char *line, u32 len, int phase) {
 
     if (k_streq(verb, "hello")) {
         if (!k_streq(jstr(jget(args, "proto"), ""), PROTO)) { reply_err(id,"bad_args","protocol"); return; }
+        if (hello_ok) { reply_err(id,"state","duplicate hello"); return; }
+        paired = jget(args, "wire_revision") != NULL;
+        if (paired && jint(jget(args,"wire_revision"),0) != 3) {
+            reply_err(id,"unsupported","wire revision 3 required"); return;
+        }
         hello_ok = 1;
         do_hello(id); return;
     }
@@ -498,6 +503,9 @@ static void handle(char *line, u32 len, int phase) {
     if (k_streq(verb, "start")) {
         if (phase != 0 || g_gate.started) { reply_err(id, "state", "already started"); return; }
         if (!clock_ok) { reply_err(id,"state","clock required"); return; }
+        if (paired && (!capture_ok || !kst_ring_attached())) {
+            reply_err(id,"state","ring and capture negotiation required"); return;
+        }
         g_gate.started = 1;
         g_gate.tick = 0;
         clock_set_tick(0);
@@ -553,6 +561,9 @@ static void handle(char *line, u32 len, int phase) {
         return;
     }
     if (k_streq(verb, "ring.attach")) {
+        if (g_gate.started || (paired && (!clock_ok || kst_ring_attached()))) {
+            reply_err(id,"state","ring attachment out of order"); return;
+        }
         const char *path = jstr(jget(args, "path"), "");
         i64 mb = jint(jget(args, "mb"), 0);
         static WCHAR wpath[520];
@@ -569,6 +580,10 @@ static void handle(char *line, u32 len, int phase) {
     }
     if (k_streq(verb, "capture")) {
         if (g_gate.started) { reply_err(id, "state", "capture must be set before start"); return; }
+        if (paired && (!clock_ok || !kst_ring_attached())) {
+            reply_err(id,"state","ring required before capture"); return;
+        }
+        capture_ok = 1;
         jnode *en = jget(args, "enabled");
         g_sweep_every = (u32)jint(jget(args, "keyframe_every"), 600);
         g_capture_on = en ? (int)en->num : 1;

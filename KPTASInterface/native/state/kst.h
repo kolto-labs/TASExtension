@@ -33,7 +33,7 @@ enum { KST_GAME_ARENA = 1, KST_IMAGE_DATA = 2, KST_HARNESS_GAME = 3 };
 enum { KST_REC_PAGE = 1, KST_REC_TICK_END = 2, KST_REC_WRAP = 3, KST_REC_JOURNAL = 4 };
 enum {
     KST_F_DATA = 0x1, KST_F_ZERO = 0x2, KST_F_DECOMMIT = 0x4, KST_F_SWEEP = 0x8,
-    KST_F_RESTORE_POINT = 0x100, KST_F_FULL = 0x200, KST_F_RESTORE = 0x400,   /* RESTORE: batch written by a restore */
+    KST_F_RESTORE_POINT = 0x100, KST_F_FULL = 0x200, KST_F_RESTORE = 0x400, KST_F_JOURNAL_ONLY = 0x800,   /* RESTORE: batch written by a restore */
 };
 
 /* ---- runtime (kst_rt.c) ---- */

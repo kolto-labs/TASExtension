@@ -8,6 +8,7 @@ through files in the session directory; page records come through the staging ri
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -23,7 +24,7 @@ from kptas.config import DEFAULTS
 from kptas.supervisor import clock_env, filetime
 from kptas.types import (VERB_ALLOW, WIRE_MAX_LINE, WIRE_PROTO, BackendError, Caps, ClockMode,
                          EngineEvent, EnvPin, OsEvent, ProcOutcome, Receipt, RefusedError, SeekMode,
-                         StagingRecord, StepReport, Tier, VerifyLevel)
+                         RecordKind, StagingRecord, StepReport, Tier, VerifyLevel)
 
 from .staging import StagingRing, write_records
 
@@ -296,6 +297,7 @@ class ShimBackend:
 
     def attach(self, cfg: Mapping[str, Any], env: EnvPin | None = None) -> Caps:
         """Listen, launch, accept the shim's connection, hello, and attach the staging ring."""
+        self.environment_pin = env
         self.cfg = cfg
         shim = cfg.get("shim", {})
         self._wine = bool(cfg.get("game", {}).get("wine", "wine"))
@@ -334,11 +336,17 @@ class ShimBackend:
     def _handshake(self, conn: socket.socket) -> None:
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.wire = Wire(conn)
-        hello = self.wire.request("hello", {"proto": WIRE_PROTO})
+        hello = self.wire.request("hello", {"proto": WIRE_PROTO, "wire_revision": 3})
         if hello.get("proto") != WIRE_PROTO:
             raise BackendError(f"shim speaks {hello.get('proto')!r}, not {WIRE_PROTO}")
-        if hello.get("caps", {}).get("wire_revision") != 2:
-            raise BackendError("incompatible shim, rebuild the paired wire revision 2 DLL")
+        if hello.get("caps", {}).get("wire_revision") != 3:
+            raise BackendError("incompatible shim, rebuild the paired wire revision 3 DLL")
+        if self.environment_pin is not None:
+            for key in ("exe_sha256", "shim_sha256"):
+                expected = getattr(self.environment_pin, key)
+                if expected and hello.get(key) != expected:
+                    raise BackendError(f"loaded {key} differs from the recording pin")
+        self.next_journal_tick = 0
         self.hello = hello
         self._epoch = int(hello.get("epoch", self._epoch))
         self._caps = Caps.from_hello({**hello, "backend": self.name})
@@ -375,7 +383,20 @@ class ShimBackend:
 
     def _drain_ring(self) -> None:
         if self.ring is not None:
-            self._pending.extend(self.ring.read())
+            for rec in self.ring.read():
+                if rec.kind is RecordKind.JOURNAL and rec.data:
+                    try:
+                        fields = json.loads(rec.data)
+                        if (fields["tick"] != rec.tick or rec.tick != self.next_journal_tick
+                                or len(bytes.fromhex(fields["in"])) != 32
+                                or not 0 <= fields["st"] <= self.cfg["tick"]["max_subticks"]
+                                or not 0 <= fields["sp"] <= 65535):
+                            raise ValueError("invalid tick, pass count or device digest")
+                    except (KeyError, ValueError, TypeError) as exc:
+                        raise BackendError(f"invalid native journal at tick {rec.tick}: {exc}") from exc
+                    self.next_journal_tick += 1
+                    self.last_journal_digest = hashlib.sha256(rec.data).digest()
+                self._pending.append(rec)
 
     def lock_tier(self, tier: Tier) -> None:
         tier = Tier.parse(tier)
@@ -438,6 +459,8 @@ class ShimBackend:
     # ------------------------------------------------------------------ ticks
 
     def _note_events(self, rep: StepReport) -> StepReport:
+        if self.next_journal_tick != rep.tick+1 or self.last_journal_digest != rep.journal_sha256:
+            raise BackendError(f"missing or inconsistent ring journal at tick {rep.tick}")
         if rep.subticks > self.cfg["tick"]["max_subticks"]:
             raise BackendError(f"subtick limit exceeded at tick {rep.tick}")
         self._events.extend(rep.events)
@@ -490,6 +513,8 @@ class ShimBackend:
         path.unlink(missing_ok=True)
         ok = (bool(res.get("verified")) and res.get("root") == root.hex()
               and int(res.get("tick", tick)) == tick)
+        if ok:
+            self.next_journal_tick = tick + 1
         from_tick, self._tick = self._tick, int(res.get("tick", tick))
         return Receipt(kind="seek", result="pass" if ok else "fail", from_tick=from_tick,
                        to_tick=int(res.get("tick", tick)), mode=SeekMode.RESTORE,

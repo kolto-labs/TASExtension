@@ -441,6 +441,8 @@ def session_command(ctx, args):
     source = args.source
     recording = source is None
     live = args.live
+    if args.capture and (live or args.rewind or args.checkpoint_every is not None):
+        raise TelosError("libTAS disables savestates while encoding. Capture the finished movie in a fresh run")
     if live and (recording or args.non_interactive or args.start or args.rewind or args.retime or args.pause_at is not None):
         raise TelosError("--live needs a playback source without other positioning options")
     if recording and (args.non_interactive or args.start):

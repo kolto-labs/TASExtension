@@ -32,7 +32,10 @@ class Live:
         """Fold complete tick batches; yield (global tick, journal bytes) after each is applied."""
         for t, pages, jrec, end in batches(records):
             refs = [r.page_ref() for r in pages]
-            if end.flags & RecordFlag.FULL:
+            if end.flags & RecordFlag.JOURNAL_ONLY:
+                self.map = PageMap()
+                self.ok = False
+            elif end.flags & RecordFlag.FULL:
                 self.map = PageMap(r for r in refs if not r.flags & PageFlag.DECOMMIT)
             else:
                 self.map.apply(refs)

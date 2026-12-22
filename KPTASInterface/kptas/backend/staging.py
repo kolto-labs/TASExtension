@@ -263,6 +263,9 @@ class BatchAssembler:
             return None
         if self._journal is None:
             raise FormatError(f"tick {tick} batch has no JOURNAL record")
+        from kptas.types import RecordFlag
+        if rec.flags & RecordFlag.JOURNAL_ONLY and (self._pages or not self._journal.data):
+            raise FormatError(f"invalid journal-only tick {tick}")
         batch = [*self._pages, self._journal]
         if batch_digest(batch) != rec.hash:
             raise FormatError(f"TICK_END digest mismatch at tick {tick}")

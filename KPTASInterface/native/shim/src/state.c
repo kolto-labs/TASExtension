@@ -124,9 +124,13 @@ static void scrub_stacks(void) {
 }
 
 void state_capture(u64 tick, const char *journal, u32 jlen) {
-    if (!g_capture_on) return;
     g_jptr = journal;
     g_jlen = jlen;
+    if (!g_capture_on) {
+        if (kst_ring_attached()) kst__emit_close(tick, KST_F_JOURNAL_ONLY);
+        g_jptr = 0;
+        return;
+    }
     scrub_stacks();
     kst_capture_tick(tick, g_sweep_every && tick % g_sweep_every == 0);
     g_jptr = 0;
