@@ -12,6 +12,7 @@ panel.innerHTML = `
     <button data-op="stop" disabled>Stop take</button>
     <label>Frame <input id="target" type="number" min="1"></label>
     <button data-op="seek">Seek</button>
+    <button data-op="focus" hidden title="Insert or remove a focus transition on the held frame">Toggle focus edge</button>
     <button data-op="save" hidden>Save machine</button>
   </div>
   <figure hidden><img alt="Guest desktop"><figcaption></figcaption></figure>
@@ -28,6 +29,7 @@ panel.innerHTML = `
     </div>
   </section>
   <small></small><p id="live-sample"></p>
+  <p id="game-activity" hidden></p>
   <pre></pre>
   <div class="live-row">
     <label>Key <input id="live-key" value="enter"></label>
@@ -49,6 +51,7 @@ panel.innerHTML = `
     <label>X <input id="pointer-x" type="number" value="0"></label>
     <label>Y <input id="pointer-y" type="number" value="0"></label>
     <button data-op="pointer">Set pointer</button>
+    <button data-op="motion" hidden title="Apply X and Y each frame until recording finishes">Record pointer</button>
     <label>Wheel <input id="wheel" type="number" value="0"></label>
     <button data-op="wheel" disabled>Set wheel</button>
   </div>
@@ -162,9 +165,9 @@ async function refresh() {
       `Boot ${view.boot} · Frame ${view.frame} / ${view.count-1} · ${view.state} · branch ${view.branch} · ${view.result}`;
     el('[data-op="stop"]').disabled = !view.stop;
     el('[data-op="wheel"]').disabled = !view.wheel;
-    for (const op of ['save','hold','lift','finish']) el('[data-op="'+op+'"]').hidden = !view.machine;
+    for (const op of ['save','hold','lift','motion','finish','focus']) el('[data-op="'+op+'"]').hidden = !view.machine;
     if (view.recording) el('output').textContent += ' · Recording ' +
-      Object.entries(view.recording).map(([key,v]) => key + (v ? ' ↓' : ' ↑')).join(' ');
+      Object.entries(view.recording).map(([key,v]) => key === 'motion' ? v.join(' ') : key + (v ? ' ↓' : ' ↑')).join(' ');
     el('#live-help').textContent = view.machine
       ? 'Whole guest paused on hold. Seek to replay from a compatible machine checkpoint.'
       : 'Pause and rewind before both taps. Resume within five minutes or playback resumes automatically.';
@@ -178,6 +181,25 @@ async function refresh() {
         (s.client ? ' · Module '+s.cmod+' · Player '+s.cpid : '') +
         (s.server ? ' · Pause '+s.pause+' · MTM '+s.mtm : '')
       : 'No mapped K1 sample';
+    const engine = s?.engine;
+    const activity = el('#game-activity');
+    activity.hidden = !view.machine;
+    if (view.machine) {
+      const pieces = [s.draw ? s.width+'×'+s.height : 'No draw',s.samples+' PCM samples at '+s.rate+' Hz'];
+      if (engine && engine !== '-') {
+        pieces.push('Gate '+engine.gates,engine.polls+' device reads',
+          engine.join_mode === '1' ? engine.joins+' worker joins' : 'Free workers');
+        if (engine.player_present === '1') {
+          const coord = key => {
+            const bytes = new DataView(new ArrayBuffer(4));
+            bytes.setUint32(0,Number(engine[key+'_bits']));
+            return bytes.getFloat32(0).toFixed(4);
+          };
+          pieces.push('Area '+engine.area,'XYZ '+['x','y','z'].map(coord).join(', '));
+        }
+      }
+      activity.textContent = pieces.join(' · ');
+    }
     el('#live-events').hidden = !view.rules?.length;
     if (view.rules?.length) {
       for (const [name,items] of [['#rule',view.rules.map(label=>[label,label])],

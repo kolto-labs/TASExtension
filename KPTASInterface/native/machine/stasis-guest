@@ -7,7 +7,9 @@ mkdir -p .local/state/stasis
 cd .local/state/stasis
 exec >guest.log 2>&1
 movie=/run/stasis/source.ltm
-if [ ! -r "$movie" ] || [ ! -r /dev/ttyS0 ] || [ ! -w /dev/ttyS0 ]; then
+port=/dev/virtio-ports/org.kptas.movie
+if [ ! -e "$port" ]; then port=/dev/ttyS0; fi
+if [ ! -r "$movie" ] || [ ! -r "$port" ] || [ ! -w "$port" ]; then
     echo 'Need qemu_fw_cfg, a host movie and access to the dedicated serial port.'
     exit 1
 fi
@@ -18,5 +20,6 @@ if [ -f "$HOME/stasis/signals.json" ]; then
 fi
 if [ -f "$HOME/stasis/dinput8.dll" ]; then
     set -- "$@" --game-trace "$HOME/stasis/dinput8.dll"
+    if [ -f "$HOME/stasis/join-workers" ]; then set -- "$@" --join-workers; fi
 fi
 exec telos --config "$HOME/stasis/telos.toml" "$@"

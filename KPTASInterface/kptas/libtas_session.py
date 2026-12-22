@@ -94,7 +94,7 @@ def runtime_env(ctx, cfg, wine, work=None):
                LP_NUM_THREADS="1", WINEDLLOVERRIDES="dinput8=b;mscoree,mshtml=")
     if cfg["game"]["display"] != "auto":
         env["DISPLAY"] = cfg["game"]["display"]
-    for key in ("KPTAS_MOVIE_TRACE","KPTAS_PORT", "KPTAS_SESSION", "KPTAS_CLOCK", "KPTAS_EPOCH_LOG","LD_PRELOAD","LD_AUDIT"):
+    for key in ("KPTAS_JOIN_WORKERS","KPTAS_MOVIE_TRACE","KPTAS_PORT", "KPTAS_SESSION", "KPTAS_CLOCK", "KPTAS_EPOCH_LOG","LD_PRELOAD","LD_AUDIT"):
         env.pop(key, None)
     prefix = cfg["game"]["wineprefix"]
     if prefix:
@@ -459,6 +459,11 @@ def compare_runs(left, right):
                    (("engine.tsv","counters"),("polls.tsv","reads"))):
                 raise TelosError("game telemetry changed")
         evidence += ["engine.tsv","polls.tsv"]
+    if a["pin"].get("media_trace"):
+        for root,run in ((left,a),(right,b)):
+            if digest(root/"mixed.tsv") != run["mixed"]["sha256"]:
+                raise TelosError("mixed media trace changed")
+        evidence.append("mixed.tsv")
     for name in evidence:
         with (left / name).open("rb") as x, (right / name).open("rb") as y:
             for i, (before, after) in enumerate(zip_longest(x, y), 1):
@@ -652,17 +657,26 @@ def _session(ctx,args,resume):
         profile = identify(exe)
         signals = movie_signals.load_profile(exe,args.signals)
         if guest:
-            from .machine_guest import gate
-            extra = gate(profile,signals)
+            from .machine_guest import gate,PORT
+            extra = gate(profile,signals,count,work)
             info["machine_guest"] = True
         if signals:
             (work/"signals.json").write_text(json.dumps(signals))
         trace = getattr(args,"game_trace",None)
+        join = getattr(args,"join_workers",False)
+        if join and (not trace or not args.non_interactive or args.live or args.rewind or args.checkpoint_every is not None):
+            raise TelosError("worker joins need --game-trace and whole-guest or linear playback")
         if trace:
             from . import movie_engine
             if not profile or trace.is_symlink() or not trace.is_file():
                 raise TelosError("--game-trace requires K1 GOG 1.03 and a trusted telemetry DLL")
-            extra = movie_engine.script(work,count)+extra
+            extra = movie_engine.script(work,count,join)+extra
+        media = guest or getattr(args,"media_trace",False)
+        if media:
+            from . import movie_media
+            if not count:
+                raise TelosError("media tracing needs an existing movie")
+            extra = movie_media.script(work,count,guest and PORT.exists())+extra
         extra = (movie_world.module_script(work) + movie_signals.script(work,signals,count)
                  + observer(work, profile, count) + extra)
         script.write_text(extra + session_script(work, args, count, plan), encoding="ascii")
@@ -674,8 +688,11 @@ def _session(ctx,args,resume):
                "exe": digest(exe), "wine": digest(wine), "libtas": digest(binary),
                "game_tree": tree_digest(exe.parent), "prefix": tree_digest(template) if template else "new",
                "fps": base, "game": exe.name, "settings": tree_digest(work / "config")}
+        if media:
+            pin["media_trace"] = 1
         if trace:
             pin["game_trace"] = digest(trace)
+            pin["workers"] = "join" if join else "free"
         if not recording:
             if recovery:
                 if pin != recovery.pop("pin") or info["source_sha256"] != recovery["movie_sha256"]:
@@ -733,6 +750,8 @@ def _session(ctx,args,resume):
             if digest(proxy) != pin["game_trace"]:
                 raise TelosError("game trace changed during staging")
             env["KPTAS_MOVIE_TRACE"] = "1"
+            if join:
+                env["KPTAS_JOIN_WORKERS"] = "1"
             info["settings"]["instrumented"] = "K1 game telemetry"
         info["initial_files_sha256"] = save_world(work,"initial")
         if resume:
@@ -820,6 +839,8 @@ def _session(ctx,args,resume):
         seal_observations(work, info)
         if trace:
             movie_engine.seal(work,info)
+        if media:
+            movie_media.seal(work,info)
         movie_world.modules(work,info)
         movie_signals.seal(work,info,signals)
         seal_trace(work,info)

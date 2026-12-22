@@ -113,7 +113,7 @@ def handler(control, token):
                     return self.reply(413)
                 cmd = json.loads(self.rfile.read(size))
                 if (not isinstance(cmd,dict) or type(cmd.get("id")) is not int
-                        or cmd.get("op") not in ("pause","play","step","seek","move","undo","redo","pointer","press","release","wheel","stop","record","save","hold","lift","finish","until")
+                        or cmd.get("op") not in ("pause","play","step","seek","move","undo","redo","pointer","press","release","wheel","stop","record","save","hold","lift","motion","finish","until","focus")
                         or not all(type(v) in (str,int) for v in cmd.values())):
                     return self.reply(400)
                 data = json.dumps(cmd)

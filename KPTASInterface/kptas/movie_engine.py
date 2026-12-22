@@ -6,13 +6,17 @@ COLUMNS = ("frame","gates","draws","seeds","last_seed","rng_order","polls",
            "client_passes","server_passes","updates","depth","loads","devices","ring",
            "provider_mask","clock_order","worker_reads",
            *(f"{api}_{field}" for api in ("qpc","qpf","ticks","filetime","millis")
-             for field in ("count","lo","hi")))
+             for field in ("count","lo","hi")),
+           "join_mode","created","joins","parks","exits","schedule","running_slot","scheduler_error",
+           "crt_available","holdrand","player_id","player_present","area",
+           "x_bits","y_bits","z_bits","ox_bits","oy_bits","oz_bits","rng_present",
+           "rng0","rng1","rng2","rng3","sample_gate","sample_update","parked_workers")
 POLL = ("frame","visit","serial","gate","update","device","method","result","flags","count",
         "digest0","digest1","digest2","digest3")
 
 
-def script(work,count):
-    return (TRACE.replace("@ROOT@",lua_path(work)).replace("@END@",str(count or 2**53)))
+def script(work,count,join=False):
+    return (TRACE.replace("@JOIN@",str(int(join))).replace("@ROOT@",lua_path(work)).replace("@END@",str(count or 2**53)))
 
 
 TRACE = r"""
@@ -26,14 +30,20 @@ local lastPoll, lastFrame, lastProcess, engineSample = 0,-1,nil,nil
 local function traceRead(p)
     return assert(memory.checkedU32(p),"unreadable game telemetry")
 end
-local function engine(n)
-    assert(traceRead(traceBase) == 0x4b314d32 and traceRead(traceBase+4) == 0,"invalid game trace")
+local function engineFields(n)
+    assert(traceRead(traceBase) == 0x4b314d34 and traceRead(traceBase+4) == 0,"invalid game trace")
     local row = {n}
     for i=2,7 do row[#row+1] = traceRead(traceBase+i*4) end
     for i=8,12 do row[#row+1] = traceRead(traceRead(traceBase+i*4)) end
     row[#row+1] = traceRead(traceBase+52)
     row[#row+1] = assert(memory.checkedDigest(ring,49152))
-    for i=0,17 do row[#row+1] = traceRead(traceBase+49208+4*i) end
+    for i=0,43 do row[#row+1] = traceRead(traceBase+49208+4*i) end
+    row[#row+1] = assert(memory.checkedDigest(traceBase+49384,1024))
+    assert(row[33]==@JOIN@ and row[39]==0 and row[40]==0,"worker not parked")
+    return row
+end
+local function engine(n)
+    local row = engineFields(n)
     local count,pid = row[7],runtime.gamePid()
     if pid ~= lastProcess then lastPoll = 0
     elseif n <= lastFrame then lastPoll = count end

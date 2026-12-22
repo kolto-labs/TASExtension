@@ -1,4 +1,5 @@
 """Whole-guest rewind. Movie lineage and replay evidence stay on the host."""
+import hashlib
 import io
 import json
 import re
@@ -7,17 +8,28 @@ import shutil
 import sqlite3
 import time
 
-from .libtas import movie_data, movie_settings, read_frame
+from .libtas import write_movie, MAX_BYTES, movie_data, movie_settings, read_frame
 from .libtas_evidence import FIELDS, K1_TEXT
 from .libtas_live import Editor, atomic, recover_branch
 from .libtas_session import FORMAT, digest, read_manifest, save_manifest
 from .machine_qmp import machine
+from . import machine_state, movie_media
 from .movie_take import Take
 from .supervisor import TelosError
 
 
+def snapshot_operation(operation):
+    # Bad monitor replies must never fall through to the recoverable UI errors.
+    def guarded(*args):
+        try:
+            return operation(*args)
+        except (ValueError,KeyError,TypeError,OverflowError) as exc:
+            raise TelosError(f"invalid {operation.__name__} response") from exc
+    return guarded
+
+
 def packet(reader):
-    data = reader.readline(8192)
+    data = reader.readline(32768)
     if not data.endswith(b"\n"):
         raise TelosError("incomplete machine frame")
     return data[:-1].decode("ascii")
@@ -51,7 +63,9 @@ class MachineEditor(Editor):
         self.wheel = True
         self.slots = {}
         self.serial = self.checked = 0
+        self.audio = movie_media.MonitorAudio() if args.listen else None
         self.replay = args.replay
+        self.audit = args.audit_state
         self.preview = args.preview
         self.preview_due = 0
         self.screen = None
@@ -121,9 +135,9 @@ class MachineEditor(Editor):
     def read_sample(self,token):
         line = packet(self.reader)
         parts = line.split()
-        if len(parts) != 10 or parts[:3] != ["F",token,str(self.n)]:
+        if len(parts) != 11 or parts[:3] != ["F",token,str(self.n)]:
             raise TelosError(f"lost input boundary {self.n}: {line[:180]}")
-        _,_,_,sec,ns,image,values,signals,engine,events = parts
+        _,_,_,sec,ns,image,values,signals,engine,events,media = parts
         if self.pin["guest"]["pin"]["observer"]:
             sample = dict(zip(FIELDS,map(int,values.split(",")),strict=True))
             if sample["mapped"] != 1:
@@ -139,11 +153,42 @@ class MachineEditor(Editor):
         indexes = [] if events == "-" else list(map(int,events.split(",")))
         if any(i<1 or i>len(labels) for i in indexes):
             raise TelosError("unknown guest event")
+        from .movie_engine import COLUMNS
+        guest = self.pin["guest"]
+        if guest["pin"].get("game_trace"):
+            fields = engine.split(",")
+            if len(fields)!=len(COLUMNS) or fields[0]!=str(self.n):
+                raise TelosError("incomplete game engine trace")
+            engine = dict(zip(COLUMNS,fields))
+            if engine["join_mode"]!=str(int(guest["pin"]["workers"]=="join")):
+                raise TelosError("worker model changed during playback")
+        elif engine != "-":
+            raise TelosError("unexpected game trace")
+        if guest["fields"]:
+            signals = dict(zip(guest["fields"],signals.split(","),strict=True))
+        output = movie_media.parse(media)
+        self.pcm = None
+        if self.pin["guest"]["virtio"]:
+            size = output["pcm_bytes"]
+            if not 0<=size<=8<<20:
+                raise TelosError("invalid PCM size")
+            self.pcm = self.reader.read(size)
+            if len(self.pcm)!=size or hashlib.sha256(self.pcm).hexdigest()!=output["pcm"]:
+                raise TelosError("guest PCM transport diverged")
         return dict(sec=int(sec),ns=int(ns),image=image,signals=signals,engine=engine,
+                    **output,
                     events=[labels[i-1] for i in indexes],**sample)
 
     def compare(self,want,seen):
-        diff = {k:[v,seen.get(k)] for k,v in want.items() if v != seen.get(k)}
+        diff = {}
+        for k in sorted(want.keys() | seen.keys()):
+            left,right = want.get(k),seen.get(k)
+            if isinstance(left,dict) and isinstance(right,dict):
+                for field in sorted(left.keys() | right.keys()):
+                    if left.get(field)!=right.get(field):
+                        diff[f"{k}.{field}"] = [left.get(field),right.get(field)]
+            elif left!=right:
+                diff[k] = [left,right]
         if diff:
             self.log("divergence",branch=self.head,changes=diff)
             raise TelosError(f"game diverged at {self.n}: {', '.join(diff)}")
@@ -157,6 +202,7 @@ class MachineEditor(Editor):
         return {i:s for i,s in self.slots.items()
                 if (not self.take or s["frame"] <= self.take.start) and s["prefix"] == self.prefix_before(s["frame"])}
 
+    @snapshot_operation
     def checkpoint(self):
         if any(s["frame"] == self.n for s in self.available().values()):
             return
@@ -166,6 +212,8 @@ class MachineEditor(Editor):
         entry = dict(frame=self.n,prefix=self.prefix_before(self.n),branch=self.head,
                      evidence=self.sample,tag=self.serial)
         entry["receipt"] = self.monitor.snapshot("savevm",self.serial)
+        if self.audit:
+            entry["state"] = machine_state.capture(self.monitor,self.work,self.pin["ram"])
         self.log("saved",**entry)
         if len(self.slots) == self.capacity:
             # Slot one is the permanent boot fallback.
@@ -177,11 +225,18 @@ class MachineEditor(Editor):
             victim = len(self.slots)+1
         self.slots[victim] = entry
 
+    @snapshot_operation
     def restore(self,target):
         entry = max((s for s in self.available().values() if s["frame"] <= target),
                     key=lambda s:s["frame"])
+        if self.audio:
+            self.audio.close()
         self.log("restoring",target=target,tag=entry["tag"])
-        self.monitor.snapshot("loadvm",entry["tag"])
+        receipt = self.monitor.snapshot("loadvm",entry["tag"])
+        if receipt != entry["receipt"]:
+            raise TelosError("machine checkpoint receipt changed")
+        if self.audit:
+            machine_state.verify(self.monitor,self.work,self.pin["ram"],entry)
         self.n = entry["frame"]
         self.checked = 0
         nonce = secrets.token_hex(8)
@@ -253,6 +308,24 @@ class MachineEditor(Editor):
             if self.n > entry["fork"] or (not undo and entry["parent"] != self.head):
                 raise ValueError("seek before the selected edit first")
             self.pending = entry["parent"] if undo else index
+        elif req["op"] == "focus":
+            start = self.position()
+            data = self.inputs["inputs"]
+            end = data.find(b"\n",start)
+            if end==-1:
+                end = len(data)
+            line = data[start:end].rstrip(b"\r")
+            line = line.replace(b"|FF|",b"|") if b"|FF|" in line else b"|FF"+line
+            read_frame(line.decode("ascii"),self.rate)
+            changed = data[:start]+line+data[end:]
+            if len(changed)>MAX_BYTES:
+                raise ValueError("focus edit exceeds movie length limit")
+            child = len(self.history)
+            path = self.branches/f"{child}.ltm"
+            write_movie(path,dict(self.inputs,inputs=changed))
+            self.history.append(dict(parent=self.head,fork=self.n,length=1,provenance="focus toggle",
+                                     movie=path.name,sha256=digest(path)))
+            self.pending = child
         elif req["op"] == "record":
             self.punch(dict(req,op="press",at=self.n,_recorded=True),self.n)
         else:
@@ -292,9 +365,15 @@ class MachineEditor(Editor):
             self.finish_take()
         if op == "finish":
             return False
-        if op in ("hold","lift"):
+        if op in ("hold","lift","motion"):
             take = self.take or Take(self)
-            take.set_key(req["key"],op=="hold")
+            if op=="motion":
+                take.set_motion(req["mode"],int(req["x"]),int(req["y"]))
+            else:
+                take.set_key(req["key"],op=="hold")
+            if not self.take:
+                self.log("take-begin",parent=take.parent,movie=self.history[take.parent]["sha256"],
+                         branch=take.child,after=self.db.execute("SELECT COALESCE(MAX(id),0) FROM visits").fetchone()[0])
             self.take = take
             self.held,self.target = False,None
             return False
@@ -304,6 +383,8 @@ class MachineEditor(Editor):
             self.checkpoint()
             return True
         if op == "pause":
+            if self.audio:
+                self.audio.close()
             self.held,self.target = True,None
         elif op == "play":
             self.held,self.target = False,None
@@ -327,7 +408,7 @@ class MachineEditor(Editor):
                 self.restore(target)
             self.held = self.n == target
             self.target = None if self.held else target
-        elif op in ("press","release","wheel","pointer","move","undo","redo"):
+        elif op in ("press","release","wheel","pointer","move","undo","redo","focus"):
             self.edit(req)
         elif op == "save":
             self.checkpoint()
@@ -365,6 +446,11 @@ class MachineEditor(Editor):
         self.uart.sendall(f"I {record}\n".encode())
         if packet(self.reader) != "A "+record:
             raise TelosError(f"missing frontend acknowledgement at {self.n}")
+        if self.take:
+            after = self.take.prefix.copy()
+            after.update(encoded)
+            self.db.execute("INSERT INTO events(frame,kind,details) VALUES(?,?,?)",
+                            (self.n,"take-ack",json.dumps(dict(visit=visit,prefix=after.hexdigest()))))
         self.db.execute("UPDATE visits SET acknowledged=1 WHERE id=?",(visit,))
         self.db.commit()
         if self.take:
@@ -385,6 +471,11 @@ class MachineEditor(Editor):
                 self.compare(json.loads(old[0]),self.sample)
                 self.checked += 1
             self.observe_events()
+            if self.audio:
+                if self.held or self.target or self.waiting:
+                    self.audio.close()
+                elif self.pcm:
+                    self.audio.play(self.pcm,self.sample)
             if self.n == self.target:
                 self.target,self.held = None,True
             if self.replay:
@@ -427,12 +518,20 @@ def command(ctx,args):
         if (args.image or parent.get("mode") != "machine" or
                 parent["status"] not in ("stopped","frontend_exited") or not parent.get("disk_sha256")):
             raise TelosError("reopen a sealed machine session without --image")
+        if parent.get("protocol") != 2:
+            raise TelosError("older checkpoints lack the media protocol. Start a new session from the branch movie")
+        if args.audit_state and not parent["audit_state"]:
+            raise TelosError("parent lacks physical checkpoint digests")
+        args.audit_state = parent["audit_state"]
+        args.virtio = parent["pin"]["guest"]["virtio"]
         recover_branch(args.source,"head")
         image = args.source/"machine.qcow2"
     elif args.image:
         image = args.image.expanduser().resolve(strict=True)
     else:
         raise TelosError("supply --image for a new machine")
+    if args.listen and (not args.virtio or not shutil.which("aplay")):
+        raise TelosError("--listen needs a virtio session and host aplay")
     if args.replay and (not parent or args.target != 1 or args.preview):
         raise TelosError("--replay requires a sealed session starting at frame 1 without previews")
     if args.headless and not args.preview and not args.replay:
@@ -453,24 +552,24 @@ def command(ctx,args):
         raise TelosError(f"unsupported machine input: {exc}") from exc
     if not 1 <= args.target < count:
         raise TelosError("initial target outside the movie")
-    info = dict(format=FORMAT,status="booting",mode="machine",live=True,replay=args.replay,tier="unverified",
+    info = dict(format=FORMAT,status="booting",mode="machine",live=True,protocol=2,audit_state=args.audit_state,replay=args.replay,tier="unverified",
                 frames=count,origin_movie_sha256=digest(work/"movie.ltm"))
     save_manifest(work,info)
     editor = None
     try:
-        with machine(work,image,args.ram,args.headless,parent) as link:
+        with machine(work,image,args.ram,args.headless,parent,args.virtio) as link:
             _,_,reader,identity = link
             if parent:
                 hello = parent["pin"]["guest"]
                 info["parent"] = digest(args.source/"run.json")
             else:
                 line = packet(reader)
-                if not line.startswith("KPTAS1 "):
+                if not line.startswith("KPTAS2 "):
                     raise TelosError("expected dedicated guest UART without a login console")
                 hello = json.loads(line[7:])
             profile = hello["pin"].get("observer") or {}
             required = args.profile_sha256 or (parent and parent["pin"]["guest"]["pin"]["signals"])
-            if (hello["movie"] != info["origin_movie_sha256"] or
+            if (hello["virtio"] != args.virtio or hello["movie"] != info["origin_movie_sha256"] or
                     (required and required != hello["pin"]["signals"]) or
                     (not required and profile.get("text") != K1_TEXT)):
                 raise TelosError("guest image or movie differs from the requested session")
@@ -486,6 +585,8 @@ def command(ctx,args):
             finally:
                 try:
                     if editor:
+                        if editor.audio:
+                            editor.audio.close()
                         editor.finish_take()
                 finally:
                     db.close()

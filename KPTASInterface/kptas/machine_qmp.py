@@ -89,7 +89,7 @@ def connect(stack, proc, path):
 
 
 @contextmanager
-def machine(work, image, ram, headless, parent=None):
+def machine(work, image, ram, headless, parent=None,virtio=False):
     binary, img = tool("qemu-system-x86_64"), tool("qemu-img")
     # Reject external backing graphs. Keep an independent copy so a later
     # write to the source image cannot change a live checkpoint.
@@ -114,23 +114,31 @@ def machine(work, image, ram, headless, parent=None):
              "-device","hda-duplex,audiodev=silent",
              "-fw_cfg","name=opt/org.kptas/movie,file=movie.ltm",
              "-drive","file=machine.qcow2,if=virtio,format=qcow2,cache=writeback"]
+    if virtio:
+        flags += ["-serial","none","-device","virtio-serial-pci,id=stasis",
+                  "-device","virtserialport,bus=stasis.0,chardev=movie,name=org.kptas.movie"]
     identity = dict(binary=digest(binary),disk=parent["pin"]["machine"]["disk"] if parent else digest(disk),flags=flags)
     if parent and any(parent["pin"]["machine"][k] != v for k,v in identity.items()):
         raise TelosError("restore requires the original QEMU build and machine configuration")
     with ExitStack() as stack:
         tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp")))
         log = stack.enter_context((work/"qemu.log").open("wb"))
-        proc = subprocess.Popen([binary,*flags,*boot,"-S","-monitor","none",
+        transport = (["-chardev",f"socket,id=movie,path={tmp}/uart,server=on,wait=on"] if virtio
+                     else ["-serial",f"unix:{tmp}/uart,server=on,wait=off"])
+        proc = subprocess.Popen([binary,*transport,*flags,*boot,"-S","-monitor","none",
             "-qmp",f"unix:{tmp}/qmp,server=on,wait=off",
-            "-serial",f"unix:{tmp}/uart,server=on,wait=off"],
+            ],
             cwd=work,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
         try:
-            control = connect(stack,proc,tmp/"qmp")
             uart = connect(stack,proc,tmp/"uart")
+            control = connect(stack,proc,tmp/"qmp")
             monitor = Monitor(control,stack.enter_context(control.makefile("rb")))
             identity["version"] = monitor.version
             if parent and identity != parent["pin"]["machine"]:
                 raise TelosError("QEMU version changed")
+            if parent and parent["audit_state"]:
+                from .machine_state import verify
+                verify(monitor,work,ram,parent["slots"]["1"])
             monitor.resume()
             uart.settimeout(1200)
             yield monitor, uart, stack.enter_context(uart.makefile("rb")), identity

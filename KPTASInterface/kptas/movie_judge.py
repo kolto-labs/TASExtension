@@ -50,7 +50,8 @@ def requested(root):
         restart=text.startswith("|FR|")
         _,note=read_frame(text[3:] if restart else text,base)
         wheel=next((str(int(k[2:])) for k in note.split() if k.startswith("wh")), "0")
-        yield (n,0,int(restart),wheel,sorted(note.split()))
+        keys = [s for s in note.split() if s!="!toggle"]
+        yield (n,int("!toggle" in note),int(restart),wheel,sorted(keys or ["."]))
 
 
 def check_input(root):
@@ -106,6 +107,10 @@ def judge(ctx,args):
         for key,name in (("host_sha256","host.json"),("initial_files_sha256","initial-files.json")):
             if parent.get(key)!=digest(root/name):
                 raise TelosError(f"missing or changed source evidence {name}")
+        if (parent["pin"].get("workers")=="join") != args.join_workers:
+            raise TelosError("match the source worker mode with --join-workers for joined sessions")
+        if bool(parent["pin"].get("media_trace")) != args.media_trace:
+            raise TelosError("match the source media mode with --media-trace for traced sessions")
         if parent["pin"].get("game_trace") and not args.game_trace:
             raise TelosError("supply the same trusted --game-trace DLL used in this session")
         if parent["pin"].get("signals") and not args.signals:
@@ -114,7 +119,7 @@ def judge(ctx,args):
         runs=[]
         for path in (left,right):
             launch=Namespace(action="run",source=root,out=path,exe=args.exe,libtas=args.libtas,
-                signals=args.signals,game_trace=args.game_trace,non_interactive=True,capture=True,live=False,start=None,
+                signals=args.signals,join_workers=args.join_workers,media_trace=args.media_trace,game_trace=args.game_trace,non_interactive=True,capture=True,live=False,start=None,
                 pause_at=None,checkpoint_every=None,rewind=None,retime=None,recover=None)
             session_command(ctx,launch)
             run=checked_capture(path)
@@ -135,6 +140,10 @@ def judge(ctx,args):
             if key=="signals" and not a["pin"].get("signals"):
                 continue
             diff[key]=first_difference(rows(left/name),rows(right/name),columns)
+        if parent["pin"].get("media_trace"):
+            from . import movie_media
+            diff["mixed"]=first_difference(movie_media.rows(left),movie_media.rows(right),
+                                            ("frame",*movie_media.FIELDS))
         if parent["pin"].get("game_trace"):
             from .movie_engine import COLUMNS,POLL
             report["game_input_polls"]=[run["engine"] for run in runs]

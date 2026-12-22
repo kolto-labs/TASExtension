@@ -88,8 +88,12 @@ static void attach(void) {
     slog("==== %s %s attach tid=%x ====", SHIM_NAME, SHIM_VERSION, g_main_rtid);
     capture_modlist();
     if (GetEnvironmentVariableA("KPTAS_MOVIE_TRACE",tmp,sizeof tmp)) {
-        if (GetEnvironmentVariableA("KPTAS_PORT",tmp,sizeof tmp) || !verify_exe() || !movie_begin())
+        if (GetEnvironmentVariableA("KPTAS_PORT",tmp,sizeof tmp) || !verify_exe()) {
             slog("movie trace unavailable");
+        } else if (!movie_begin()) {
+            slog("movie hook installation incomplete");
+            TerminateProcess(GetCurrentProcess(),0x4b505408);
+        }
         return;
     }
     if (!GetEnvironmentVariableA("KPTAS_PORT", tmp, sizeof tmp)) {

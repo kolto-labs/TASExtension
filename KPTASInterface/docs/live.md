@@ -44,9 +44,9 @@ Loopback is the default. For a trusted private network, bind to the host's priva
 
 ## Acknowledge slot operations
 
-Stock libTAS slot requests are provisional. For explicit frontend receipts, apply `git apply /absolute/path/to/KPTASInterface/native/libtas/slot-receipts.patch` in a clean upstream libTAS v1.4.8 tree, rebuild with Lua, and point LIBTAS_BIN to that build. Installed packages include the patch in share/stasis/patches. The script detects runtime.stateReceipt and checks generation, saved frame and load counter. These receipts cover the frontend's save and restore operations. They cannot establish that Wine and KotOR restored all external state.
+Stock libTAS slot requests are provisional. For explicit frontend receipts, apply `git apply /absolute/path/to/KPTASInterface/native/libtas/slot-receipts.patch` in a clean upstream libTAS v1.4.8 tree, rebuild the frontend with Lua and all matching injected libraries, and point LIBTAS_BIN to that build. Installed packages include the patch in share/stasis/patches. The script detects runtime.stateReceipt and checks generation, saved frame and load counter. These receipts cover the frontend's save and restore operations. They cannot establish that Wine and KotOR restored all external state.
 
-Live rewind uses a disk-backed observation record for the active input history. Reserve 2304 bytes per movie boundary for continuation.bin. Where observations are available it compares the replayed prefix through the pre-input boundary of the first edit. A mismatch holds playback, records the first differing field in actions.tsv and marks the take incomplete. Matched counts cover only the sampled boundaries and fields.
+Live rewind uses a disk-backed observation record for the active input history. Reserve 5120 bytes per movie boundary for continuation.bin. Where observations are available it compares the replayed prefix through the pre-input boundary of the first edit. A mismatch holds playback, records the first differing field in actions.tsv and marks the take incomplete. Matched counts cover only the sampled boundaries and fields.
 
 ## Resolve event timings
 

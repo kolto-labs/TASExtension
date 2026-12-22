@@ -29,6 +29,35 @@ def load_profile(exe,path):
                     not 65536<=address<=0x80000000-size):
                 raise ValueError("invalid image observation range")
         fields = profile["fields"]
+        # Expand only user-supplied layout facts. Each slot is a pointer
+        # stored at table + index * stride. A null slot is distinct from
+        # an unreadable field and from a live object containing zero.
+        nullable = set(profile.get("nullable",[]))
+        for table in profile.pop("object_tables",[]):
+            name,chain,stride,count,members = (table[k] for k in
+                ("name","base","stride","count","members"))
+            if (not isinstance(chain,list) or not chain or type(count)!=int or not 1<=count<=128
+                    or type(stride)!=int or not 4<=stride<=65536 or stride%4
+                    or not isinstance(members,dict) or not members):
+                raise ValueError("invalid object table")
+            for i in range(count):
+                for member,offsets in members.items():
+                    key = f"{name}.{i}.{member}"
+                    if key in fields or not isinstance(offsets,list) or not offsets:
+                        raise ValueError("duplicate or empty table field")
+                    fields[key] = [*chain,i*stride,*offsets]
+                    nullable.add(key)
+                    if len(fields)>128:
+                        raise ValueError("observer exceeds 128 fields")
+        regions = profile.get("digest_bytes",{})
+        if (not isinstance(regions,dict) or not set(regions).issubset(fields)
+                or len(regions)>32 or any(type(n)!=int or not 1<=n<=1048576 for n in regions.values())
+                or sum(regions.values())>4194304):
+            raise ValueError("invalid digest ranges")
+        if nullable:
+            if not nullable.issubset(fields):
+                raise ValueError("unknown nullable field")
+            profile["nullable"] = sorted(nullable)
         if not isinstance(fields,dict) or not 1<=len(fields)<=128:
             raise ValueError("expected 1..128 named fields")
         for name,chain in fields.items():
@@ -39,7 +68,7 @@ def load_profile(exe,path):
         if not isinstance(profile["events"],list) or len(profile["events"])>64:
             raise ValueError("too many event rules")
         for rule in profile["events"]:
-            if (rule["name"] not in EVENTS or rule["field"] not in fields
+            if (rule["name"] not in EVENTS or rule["field"] not in fields or rule["field"] in regions
                     or type(rule["equals"])!=int or not 0<=rule["equals"]<=0xffffffff
                     or type(rule["stable"])!=int or not 1<=rule["stable"]<=600
                     or (rule.get("arg") is not None and not re.fullmatch("[A-Za-z0-9_.-]{1,64}",rule["arg"]))):
@@ -56,7 +85,10 @@ def script(work,profile,count):
     chains = ",".join("{"+",".join(map(str,c))+"}" for c in profile["fields"].values())
     rules = ",".join("{%d,%d,%d}"%(list(profile["fields"]).index(r["field"])+1,
                       r["equals"],r["stable"]) for r in profile["events"])
-    return (SCRIPT.replace("@DIR@",lua_path(work)).replace("@CHAINS@",chains)
+    nullable = ",".join("true" if key in profile.get("nullable",[]) else "false"
+                        for key in profile["fields"])
+    sizes = ",".join(str(profile.get("digest_bytes",{}).get(key,0)) for key in profile["fields"])
+    return (SCRIPT.replace("@BYTES@",sizes).replace("@NULLABLE@",nullable).replace("@DIR@",lua_path(work)).replace("@CHAINS@",chains)
             .replace("@RULES@",rules).replace("@WORD@",str(word))
             .replace("@ADDRESS@",str(address)).replace("@END@",str(count or 2**53)))
 
@@ -69,14 +101,29 @@ signalLog:setvbuf("line")
 eventLog:setvbuf("line")
 local chains,rules = {@CHAINS@},{@RULES@}
 local streak,prior,visitNumber = {},-1,0
-local function sample(chain)
+local nullable = {@NULLABLE@}
+local sizes = {@BYTES@}
+local function sample(chain,optional,size)
     local p = chain[1]
     for j=2,#chain do
         local base = memory.checkedU32(p)
+        if base == 0 and optional then return "-" end
         if not base or base < 65536 or base % 4 ~= 0 or base+chain[j] > 2147483644 then return "?" end
         p = base+chain[j]
     end
+    if size > 0 then
+        if p+size>2147483648 then return "?" end
+        return memory.checkedDigest(p,size) or "?"
+    end
     return memory.checkedU32(p) or "?"
+end
+local function readSignals()
+    local mapped = memory.checkedU32 and memory.checkedU32(@ADDRESS@) == @WORD@
+    local values = {}
+    for i,chain in ipairs(chains) do
+        values[i] = mapped and sample(chain,nullable[i],sizes[i]) or "?"
+    end
+    return values
 end
 callback.onFrame(function()
     local n = movie.currentFrame()
@@ -85,9 +132,7 @@ callback.onFrame(function()
     if n ~= prior+1 then streak = {} end
     prior = n
     signalEvents = {}
-    local mapped = memory.checkedU32 and memory.checkedU32(@ADDRESS@) == @WORD@
-    local values = {}
-    for i,chain in ipairs(chains) do values[i] = mapped and sample(chain) or "?" end
+    local values = readSignals()
     signalSample = table.concat(values,",")
     signalLog:write(visitNumber,"\t",n,"\t",table.concat(values,"\t"),"\n")
     for i,rule in ipairs(rules) do

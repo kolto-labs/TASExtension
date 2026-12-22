@@ -215,6 +215,8 @@ int msg_synth_peek(MSG *out);
 extern int g_movie_trace;
 int movie_begin(void);
 void movie_gate(void);
+void movie_workers_pump(void);
+int movie_workers_install(HMODULE exe,u32 *record,u32 *state);
 void movie_rng(u32 site, u32 value, int seed);
 void movie_device(void *self,u32 kind);
 

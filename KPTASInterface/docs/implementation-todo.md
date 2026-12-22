@@ -61,6 +61,19 @@ These updates extend the item-by-item record above. See [machine setup and resto
 | 28–30 | Two-run comparison includes optional game activity and ordered polls. Machine controller shows sampled guest output and retains visit history. | Independent qualification, complete hands-off census, aligned capture and correction video. |
 | 31–34 | Machine mode admits hash-pinned image ranges and named signals for additional builds. Host census records more display and CPU facts. | Real fixtures, Steam and K2 tables, reference math and Windows portability, runner feedback and review of actual footage. |
 
+### Protocol 2 source update
+
+The entries below supersede earlier limits only for the paths named. No builds, tests, game sessions or independent reviews were run. [Machine setup](machine.md) covers guest migration and [profile details](movie-evidence.md) describe read coverage.
+
+| Items | Added in source | Remaining work |
+|---|---|---|
+| 01–08 | Instrumented K1 worker mode is explicit and pinned. Separate machine protocol version, media replies, game trace layout and failed-install handling. | Native wire and configuration parity, actual poll causality, fault and tier evidence. |
+| 09–17 | Focus edges, sustained pointer deltas or positions, per-row recording receipts and read-only recovery of an interrupted take. | Arbitrary save starts, restart decisions across processes, physical input transforms, long-movie storage scaling and demonstrated 60 fps correction. |
+| 18–22 | Ordered grants and waits for imported worker APIs, park and CRT state digest, player area, position, orientation and random state. Optional object arrays and digest ranges. | Wine and other DLL scheduling, untracked waits and clocks, calibrated party, NPC, inventory, combat and GUI layouts, validated events and native verb parity. |
+| 23–27 | Stopped-machine physical RAM, register and display audit. Fresh game and libTAS buffer reads on restore. Mixed PCM and pre-HUD image digests on subsequent frames. | Independent proof of device and file restoration, full native page and handle coverage, decoder and GL object lifetimes, HOLO parity. |
+| 28–30 | Field-level comparisons and verified PCM transport to optional host playback. | Independent game runs, hands-off qualification and synchronized review footage of the corrected route. |
+| 31–34 | Profile-specific object layouts and exact guest protocol admission. | Real runner fixtures, platform and build qualification, Steam K1 and K2 tables, reviewed transcriptions. |
+
 ## P0 · Establish one execution path and remove misleading success signals
 
 - [ ] **01 · Select the integration baseline.** Inventory available native revisions and pair each client with its actual wire server and build. Reuse compatible fixes before editing legacy C. Document which artifacts ship and resolve the language and directory differences from D7. Keep unsupported pairs from negotiating successfully.

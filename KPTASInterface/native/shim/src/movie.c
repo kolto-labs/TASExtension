@@ -1,5 +1,5 @@
 /* K1 GOG movie telemetry. Keep Wine's devices and libTAS's clocks.
- * All counters rewind with the guest. No wire, scheduler or KST state. */
+ * All counters rewind with the guest. Optional join mode retains Wine stacks and TLS. */
 #include "shim.h"
 
 int g_movie_trace;
@@ -13,9 +13,11 @@ typedef struct {
     } polls[1024];
     u32 clock_mask,clock_order,worker_reads;
     struct clock_read { u32 count,lo,hi; } clocks[5];
+    u32 scheduler[8], semantic[18], workers[32*8];
 } movie_t;
 static movie_t *trace;
 
+_Static_assert(offsetof(movie_t,workers)==49384,"movie workers layout");
 _Static_assert(offsetof(movie_t,clock_mask) == 49208,"movie telemetry layout");
 
 static BOOL (WINAPI *real_qpc)(LARGE_INTEGER *);
@@ -83,13 +85,58 @@ int movie_begin(void) {
     real_millis = iat_hook(exe,"winmm.dll","timeGetTime",(void *)millis);
     trace->clock_mask = !!real_qpc | (!!real_qpf << 1) | (!!real_ticks << 2) |
                         (!!real_filetime << 3) | (!!real_millis << 4);
-    trace->magic = 0x4b314d32;
+    char setting[16];
+    if (GetEnvironmentVariableA("KPTAS_JOIN_WORKERS",setting,sizeof setting) &&
+        !movie_workers_install(exe,trace->scheduler,trace->workers)) return 0;
+    trace->magic = 0x4b314d34;
     return 1;
 }
 
-void movie_gate(void) { trace->gates++; }
+/* Sample at the outer loop, never from the frontend or a worker. Keep
+ * IEEE-754 components as bits and mark absent player objects explicitly. */
+typedef u32 (__attribute__((thiscall)) *player_id_fn)(void *);
+typedef void *(__attribute__((thiscall)) *lookup_fn)(void *,u32);
+static u32 word(u32 p) {
+    if (p<65536 || (p&3) || IsBadReadPtr((void *)(uintptr_t)p,4)) return 0;
+    return *(u32 *)(uintptr_t)p;
+}
+void movie_gate(void) {
+    DWORD err=GetLastError();
+    movie_workers_pump();
+    ++trace->gates;
+    u32 *s=trace->semantic;
+    memset(s,0,sizeof trace->semantic);
+    u32 tls=word(ADDR_TLS_INDEX);
+    void *ptd = tls<1088 ? TlsGetValue(tls) : NULL;
+    if (ptd && !IsBadReadPtr(ptd,24)) {
+        s[0]=1;
+        s[1]=((u32 *)ptd)[5];
+    }
+    u32 app=word(ADDR_APP_MANAGER);
+    u32 server=word(app+8);
+    u32 internal=word(server+4);
+    if (internal && !IsBadReadPtr((void *)(uintptr_t)internal,0x100c8)) {
+        void *obj=(void *)(uintptr_t)server;
+        s[2]=((player_id_fn)(uintptr_t)ADDR_GET_PLAYER_ID)(obj);
+        if (s[2] && s[2]!=0xffffffff && s[2]!=0x7f000000) {
+            u32 *player=((lookup_fn)(uintptr_t)ADDR_GET_OBJECT)(obj,s[2]);
+            if (player && !IsBadReadPtr(player,0xa8)) {
+                s[3]=1;
+                memcpy(s+4,player+0x8c/4,28);
+            }
+        }
+    }
+    u32 rng=word(word(word(ADDR_EXOBASE)+16));
+    if (rng && !IsBadReadPtr((void *)(uintptr_t)rng,96)) {
+        s[11]=1;
+        blake2s128((void *)(uintptr_t)rng,96,(u8 *)(s+12));
+    }
+    s[16]=trace->gates;
+    s[17]=g_us_count;
+    SetLastError(err);
+}
 void movie_rng(u32 site, u32 value, int seed) {
-    if (cur_rtid() != g_main_rtid) { trace->failed |= 1; return; }
+    if (cur_rtid() != g_main_rtid && !trace->scheduler[6]) { trace->failed |= 1; return; }
     if (seed) { trace->last_seed = value; trace->seeds++; }
     else trace->draws++;
     trace->rng_order = ((trace->rng_order ^ site) * 16777619u ^ value) * 16777619u;

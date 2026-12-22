@@ -1,0 +1,1 @@
+SUBSYSTEM=="virtio-ports", ATTR{name}=="org.kptas.movie", GROUP="dialout", MODE="0660", SYMLINK+="virtio-ports/org.kptas.movie"

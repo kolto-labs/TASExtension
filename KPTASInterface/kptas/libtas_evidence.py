@@ -62,13 +62,9 @@ local function field(ptr)
     end
     return memory.readu32(ptr)
 end
-callback.onFrame(function()
-    local n = movie.currentFrame()
-    k1sample = nil
-    if n >= @END@ then return end
+local function readK1(n)
     if memory.readu16(0x400000) ~= 0x5a4d or memory.readu32(0x4041f0) ~= @WORD@ then
-        observations:write(n,string.rep("\t0",15),"\n")
-        return
+        return nil
     end
     sampleMissing = false
     local exo = field(0x7a39e0)
@@ -81,13 +77,20 @@ callback.onFrame(function()
         if base < 65536 then return 0 end
         return field(base+offset)
     end
-    k1sample = {n,1,field(0x7a3a2c),field(0x78d438),field(0x7a3c64),
+    local row = {n,1,field(0x7a3a2c),field(0x78d438),field(0x7a3c64),
         field(0x832904),available and 1 or 0,field(rng),field(rng+4),
         client >= 65536 and 1 or 0,server >= 65536 and 1 or 0,
         member(client,0x280) ~= 0 and 1 or 0,member(client,0x18) ~= 0 and 1 or 0,
         member(client,0x20),member(server,0x10078)%256,member(server,0x10080)}
-    if sampleMissing then
-        k1sample = nil
+    if sampleMissing then return nil end
+    return row
+end
+callback.onFrame(function()
+    local n = movie.currentFrame()
+    k1sample = nil
+    if n >= @END@ then return end
+    k1sample = readK1(n)
+    if not k1sample then
         observations:write(n,string.rep("\t0",15),"\n")
         return
     end

@@ -86,10 +86,10 @@ local samples, checking, checked = {}, nil, 0
 -- One seekable baseline per current lineage. All slots refer to the same
 -- prefix. Invalidate the suffix logically before reusing its records.
 local baseline = assert(io.open(root.."continuation.bin","w+b"))
-local width, high = 2304, -1
+local width, high = 5120, -1
 local function sampleRow()
     local row = k1sample and table.concat(k1sample," ") or "?"
-    return row.." "..(signalSample or "-").." "..(engineSample or "-")
+    return row.." "..(signalSample or "-").." "..(engineSample or "-").." "..(mediaSample or "-")
 end
 local function remember(n)
     if n <= high then return end

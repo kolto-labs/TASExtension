@@ -261,3 +261,150 @@ SPDX-License-Identifier: GPL-3.0-or-later
      { "readu8", Lua::Memory::readu8},
      { "readu16", Lua::Memory::readu16},
      { "readu32", Lua::Memory::readu32},
+--- a/src/shared/messages.h
++++ b/src/shared/messages.h
+@@ -387,6 +387,11 @@
+      * Arguments: int, uint64_t addr
+      */
+     MSGN_UNITY_ADDR,
++
++    /* Request a read-only pre-HUD image and mixed PCM view during onFrame.
++     * Reply uses fixed-width words even for a 32-bit injected library. */
++    MSGN_STASIS_MEDIA,
++    MSGB_STASIS_MEDIA,
+ };
+ 
+ #endif
+--- a/src/library/frame.cpp
++++ b/src/library/frame.cpp
+@@ -275,6 +275,7 @@
+     
+     /* Receive messages from the program */
+     perfTimer.switchTimer(PerfTimer::WaitTimer);                
++    bool mediaCopied = false;
+     int message = receiveMessage();
+     
+     while (message != MSGN_START_FRAMEBOUNDARY) {
+@@ -286,6 +287,38 @@
+             WatchesWindow::insert(ramwatch);
+             break;
+         }
++        case MSGN_STASIS_MEDIA:
++        {
++            // The frontend consumes both spans while this frame is blocked.
++            uint64_t view[11] = {};
++            if (draw && !Global::skipping_draw) {
++                int width = 0, height = 0;
++                ScreenCapture::getDimensions(width, height);
++                uint8_t* pixels = nullptr;
++                if (!mediaCopied)
++                    mediaCopied = ScreenCapture::copyScreenToSurface() > 0;
++                int bytes = mediaCopied ? ScreenCapture::getPixelsFromSurface(&pixels, true) : 0;
++                if (pixels && bytes > 0 && width > 0 && height > 0) {
++                    view[0] = 1;
++                    view[1] = width;
++                    view[2] = height;
++                    view[3] = reinterpret_cast<uintptr_t>(pixels);
++                    view[4] = bytes;
++                } else view[0] = 2;
++            } else if (draw) view[0] = 3;
++            if (!audiocontext.isLoopback && audiocontext.outBytes >= 0 &&
++                static_cast<size_t>(audiocontext.outBytes) == audiocontext.outSamples.size()) {
++                view[5] = audiocontext.outFrequency;
++                view[6] = audiocontext.outNbChannels;
++                view[7] = audiocontext.outBitDepth;
++                view[8] = audiocontext.outNbSamples;
++                view[9] = reinterpret_cast<uintptr_t>(audiocontext.outSamples.data());
++                view[10] = audiocontext.outBytes;
++            }
++            sendMessage(MSGB_STASIS_MEDIA);
++            sendData(view, sizeof(view));
++            break;
++        }
+         case MSGN_LUA_RESOLUTION:
+         {
+             int w, h;
+@@ -314,7 +347,7 @@
+     /* Copy the screen window */
+     if (!Global::skipping_draw && draw) {
+         PROFILE_SCOPE("Copy Screen", PROFILER_INFO_FRAME);
+-        ScreenCapture::copyScreenToSurface();
++        if (!mediaCopied) ScreenCapture::copyScreenToSurface();
+     }
+ 
+     if (!Global::skipping_draw) {
+--- a/src/program/lua/Gui.cpp
++++ b/src/program/lua/Gui.cpp
+@@ -29,9 +29,72 @@
+ #include <lauxlib.h>
+ }
+ 
++#include "Memory.h"
++#include <QCryptographicHash>
++#include <QByteArray>
++
++static QByteArray spanDigest(uint64_t ptr, uint64_t bytes)
++{
++    QCryptographicHash hash(QCryptographicHash::Sha256);
++    QByteArray block(65536, '\0');
++    if (bytes > 128u*1024*1024 || ptr > UINTPTR_MAX - bytes)
++        return {};
++    while (bytes) {
++        int n = bytes < 65536 ? static_cast<int>(bytes) : 65536;
++        if (!Lua::Memory::read(static_cast<uintptr_t>(ptr),block.data(),n))
++            return {};
++        hash.addData(block.constData(),n);
++        ptr += n;
++        bytes -= n;
++    }
++    return hash.result().toHex();
++}
++
++// The frontend is part of the VM. Re-read the restored library's buffers
++// during onInput without sending frame-only socket commands to the game.
++static uint64_t lastMedia[11] = {};
++static int stasisRecheck(lua_State* L)
++{
++    const auto picture = spanDigest(lastMedia[3],lastMedia[4]);
++    const auto pcm = spanDigest(lastMedia[9],lastMedia[10]);
++    lua_pushlstring(L,picture.constData(),picture.size());
++    lua_pushlstring(L,pcm.constData(),pcm.size());
++    return 2;
++}
++
++/* Like gui.resolution, this is only legal in the frame callback. */
++static int stasisMedia(lua_State* L)
++{
++    auto& view = lastMedia;
++    sendMessage(MSGN_STASIS_MEDIA);
++    if (receiveMessage()!=MSGB_STASIS_MEDIA || receiveData(view,sizeof(view))!=sizeof(view))
++        return luaL_error(L,"media reply missing");
++    const auto picture = spanDigest(view[3],view[4]);
++    const auto pcm = spanDigest(view[9],view[10]);
++    if (picture.isEmpty() || pcm.isEmpty()) {
++        lua_pushnil(L);
++        return 1;
++    }
++    for (int i=0;i<11;i++) {
++        if (i == 3) lua_pushlstring(L,picture.constData(),picture.size());
++        else if (i == 9) lua_pushlstring(L,pcm.constData(),pcm.size());
++        else lua_pushinteger(L,static_cast<lua_Integer>(view[i]));
++    }
++    if (lua_toboolean(L,1) && view[10] <= (8u<<20)) {
++        QByteArray bytes(static_cast<int>(view[10]), '\0');
++        if (!view[10] || Lua::Memory::read(static_cast<uintptr_t>(view[9]),bytes.data(),bytes.size())) {
++            lua_pushlstring(L,bytes.constData(),bytes.size());
++            return 12;
++        }
++    }
++    return 11;
++}
++
+ /* List of functions to register */
+ static const luaL_Reg gui_functions[] =
+ {
++    { "stasisMedia", stasisMedia},
++    { "stasisRecheck", stasisRecheck},
+     { "resolution", Lua::Gui::resolution},
+     { "text", Lua::Gui::text},
+     { "window", Lua::Gui::window},

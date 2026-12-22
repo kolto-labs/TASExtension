@@ -112,6 +112,7 @@ def export_movie(score, path, default_hz=60, *, clock=None):
     inputs = io.BytesIO()
     counts = Counter()
     marks = {}
+    focused = True
     total = 0
     pending = None
     for item in score.items:
@@ -126,6 +127,7 @@ def export_movie(score, path, default_hz=60, *, clock=None):
             if not total or pending is not None:
                 raise TelosError("a restart needs a previous frame and no pending impulses")
             # libTAS consumes one input row to request a fresh process.
+            focused = True
             inputs.write(b"|FR" + (f"|T{hz}:1".encode() if hz != base else b"") + b"|\n")
             total += 1
             counts[hz] += 1
@@ -138,7 +140,7 @@ def export_movie(score, path, default_hz=60, *, clock=None):
             if not item.count:
                 pending = item
                 continue
-        if not isinstance(item, Note) or item.osev not in (None, "altf4"):
+        if not isinstance(item, Note) or item.osev not in (None, "altf4", "focus", "blur"):
             raise TelosError(f"line {item.line}: movie needs explicit held frames, "
                              "resolve waits and process events before export")
         total += item.count
@@ -148,8 +150,14 @@ def export_movie(score, path, default_hz=60, *, clock=None):
             raise TelosError("movie exceeds the frame or input size limit")
         first = bool(item.wheel or item.osev)
         if first:
-            impulse = replace(item, held=(*item.held, "lalt+f4")) if item.osev else item
-            inputs.write(frame(impulse, hz, base, item.wheel))
+            impulse = replace(item, held=(*item.held, "lalt+f4")) if item.osev=="altf4" else item
+            first_row = frame(impulse,hz,base,item.wheel)
+            if item.osev in ("focus","blur"):
+                if focused == (item.osev == "focus"):
+                    raise TelosError(f"line {item.line}: focus changes must alternate starting with !blur")
+                focused = not focused
+                first_row = b"|FF"+first_row
+            inputs.write(first_row)
         inputs.write(row * (item.count - first))
     if pending is not None:
         raise TelosError("a zero-length note must be followed by a held frame")
@@ -206,6 +214,8 @@ def read_frame(line, base):
             tokens.extend(b for b, c in zip(BUTTONS, mask) if c != ".")
             if int(wheel or 0):
                 tokens.append(f"wh{int(wheel):+d}")
+        elif field == "FF":
+            tokens.append("!toggle")
         elif re.fullmatch(r"T[1-9]\d{0,3}:1", field) and int(field[1:-2]) <= 1000:
             hz = int(field[1:-2])
         else:
@@ -251,6 +261,7 @@ def import_movie(path, dest, game):
         origin = " ".join(f"{key}={value}" for key, value in times.items())
         lines = [f"#!score v1 game={game} hz={base} start=boot {origin}"]
         marks = movie_markers(files, expected)
+        focused = True
         last, count, rate, n = None, 0, base, 0
         for n, line in enumerate(io.StringIO(files["inputs"].decode("ascii")), 1):
             if n > MAX_FRAMES:
@@ -258,6 +269,11 @@ def import_movie(path, dest, game):
             raw = line.rstrip("\r\n")
             restart = raw.startswith("|FR|")
             hz, note = read_frame(raw[3:] if restart else raw, base)
+            if restart:
+                focused = True
+            if "!toggle" in note:
+                focused = not focused
+                note = note.replace("!toggle","!focus" if focused else "!blur")
             if restart and note != ".":
                 raise ValueError("cannot combine a restart and held inputs")
             if not restart and n - 1 not in marks and hz == rate and note == last and not re.search(r"wh[+-]", note):
@@ -305,7 +321,7 @@ def correct_movie(path, dest, at, length, inputs):
                 hz, _ = read_frame(old.decode("ascii").rstrip("\r\n"), base)
             except ValueError as exc:
                 raise TelosError(f"cannot replace frame {i}: {exc}") from exc
-            old = frame(note, hz, base, note.wheel if i == at else 0)
+            old = (b"|FF" if b"|FF|" in old else b"")+frame(note, hz, base, note.wheel if i == at else 0)
         if rows.tell() + len(old) > MAX_BYTES:
             raise TelosError("corrected movie exceeds the size limit")
         rows.write(old)
