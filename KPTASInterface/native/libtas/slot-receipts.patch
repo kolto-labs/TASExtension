@@ -221,10 +221,29 @@ SPDX-License-Identifier: GPL-3.0-or-later
      emit statusChanged(Context::INACTIVE);
 --- a/src/program/lua/Memory.cpp
 +++ b/src/program/lua/Memory.cpp
-@@ -28,9 +28,19 @@
+@@ -28,9 +28,39 @@
  #include <lauxlib.h>
  }
  
++#include <QCryptographicHash>
++#include <QByteArray>
++
++static int checkedDigest(lua_State* L)
++{
++    const auto address = static_cast<uintptr_t>(luaL_checkinteger(L, 1));
++    const auto length = luaL_checkinteger(L, 2);
++    if (length <= 0 || length > 1048576)
++        return luaL_error(L, "invalid digest size");
++    QByteArray bytes(static_cast<int>(length), '\0');
++    if (!Lua::Memory::read(address, bytes.data(), static_cast<int>(length))) {
++        lua_pushnil(L);
++        return 1;
++    }
++    const auto hex = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
++    lua_pushlstring(L, hex.constData(), hex.size());
++    return 1;
++}
++
 +static int checkedU32(lua_State* L)
 +{
 +    uint32_t value;
@@ -237,6 +256,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
  /* List of functions to register */
  static const luaL_Reg memory_functions[] =
  {
++    { "checkedDigest", checkedDigest},
 +    { "checkedU32", checkedU32},
      { "readu8", Lua::Memory::readu8},
      { "readu16", Lua::Memory::readu16},

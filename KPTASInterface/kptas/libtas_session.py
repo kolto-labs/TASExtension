@@ -94,7 +94,7 @@ def runtime_env(ctx, cfg, wine, work=None):
                LP_NUM_THREADS="1", WINEDLLOVERRIDES="dinput8=b;mscoree,mshtml=")
     if cfg["game"]["display"] != "auto":
         env["DISPLAY"] = cfg["game"]["display"]
-    for key in ("KPTAS_PORT", "KPTAS_SESSION", "KPTAS_CLOCK", "KPTAS_EPOCH_LOG","LD_PRELOAD","LD_AUDIT"):
+    for key in ("KPTAS_MOVIE_TRACE","KPTAS_PORT", "KPTAS_SESSION", "KPTAS_CLOCK", "KPTAS_EPOCH_LOG","LD_PRELOAD","LD_AUDIT"):
         env.pop(key, None)
     prefix = cfg["game"]["wineprefix"]
     if prefix:
@@ -297,6 +297,14 @@ def selected_session(path):
 def source_movie(path):
     if path.is_dir():
         info = read_manifest(path)
+        if info.get("mode") == "machine":
+            from .libtas_live import recover_branch
+            if info.get("status") not in ("stopped","frontend_exited"):
+                raise TelosError("select a sealed machine session or a specific branch movie")
+            branch,selected = recover_branch(path,"head")
+            if selected["movie_sha256"] != info.get("movie_sha256"):
+                raise TelosError("machine branch differs from exported movie")
+            return branch
         if info.get("status") not in ("finished","stopped"):
             raise TelosError("incomplete session. Supply its saved .ltm directly to recover inputs")
         movie = path / "movie.ltm"
@@ -444,7 +452,14 @@ def compare_runs(left, right):
             raise TelosError(f"cannot compare sessions with different {key}")
     from .libtas_evidence import compare_observations
     compare_observations(left, right, a, b)
-    for name in ("frames.tsv", "media.framehash"):
+    evidence = ["frames.tsv","media.framehash"]
+    if a["pin"].get("game_trace"):
+        for root,run in ((left,a),(right,b)):
+            if any(digest(root/name) != run["engine"][key] for name,key in
+                   (("engine.tsv","counters"),("polls.tsv","reads"))):
+                raise TelosError("game telemetry changed")
+        evidence += ["engine.tsv","polls.tsv"]
+    for name in evidence:
         with (left / name).open("rb") as x, (right / name).open("rb") as y:
             for i, (before, after) in enumerate(zip_longest(x, y), 1):
                 if before != after:
@@ -520,6 +535,13 @@ def _session(ctx,args,resume):
         source, recovery = recover_branch(source, args.recover)
     recording = source is None
     live = args.live
+    guest = getattr(args,"machine_guest",False)
+    if guest:
+        if (live or args.capture or args.recover or args.rewind or args.retime or args.start or
+                args.pause_at is not None or args.checkpoint_every is not None or not source
+                or source.suffix.lower() != ".ltm"):
+            raise TelosError("--machine-guest requires an unmodified playback .ltm")
+        args.non_interactive = True
     if args.capture and (live or args.rewind or args.checkpoint_every is not None):
         raise TelosError("libTAS disables savestates while encoding. Capture the finished movie in a fresh run")
     if live and (recording or args.non_interactive or args.start or args.rewind or args.retime):
@@ -629,8 +651,18 @@ def _session(ctx,args,resume):
         from . import movie_signals, movie_world
         profile = identify(exe)
         signals = movie_signals.load_profile(exe,args.signals)
+        if guest:
+            from .machine_guest import gate
+            extra = gate(profile,signals)
+            info["machine_guest"] = True
         if signals:
             (work/"signals.json").write_text(json.dumps(signals))
+        trace = getattr(args,"game_trace",None)
+        if trace:
+            from . import movie_engine
+            if not profile or trace.is_symlink() or not trace.is_file():
+                raise TelosError("--game-trace requires K1 GOG 1.03 and a trusted telemetry DLL")
+            extra = movie_engine.script(work,count)+extra
         extra = (movie_world.module_script(work) + movie_signals.script(work,signals,count)
                  + observer(work, profile, count) + extra)
         script.write_text(extra + session_script(work, args, count, plan), encoding="ascii")
@@ -642,6 +674,8 @@ def _session(ctx,args,resume):
                "exe": digest(exe), "wine": digest(wine), "libtas": digest(binary),
                "game_tree": tree_digest(exe.parent), "prefix": tree_digest(template) if template else "new",
                "fps": base, "game": exe.name, "settings": tree_digest(work / "config")}
+        if trace:
+            pin["game_trace"] = digest(trace)
         if not recording:
             if recovery:
                 if pin != recovery.pop("pin") or info["source_sha256"] != recovery["movie_sha256"]:
@@ -676,6 +710,8 @@ def _session(ctx,args,resume):
         save_manifest(work, info)
         stage_prefix(template, work, wine, env)
         from .movie_world import profile as host_profile, save_world
+        if trace:
+            env["WINEDLLOVERRIDES"] = "dinput8=n,b;mscoree,mshtml="
         info["host_sha256"] = host_profile(work,env)
         info["initialized_prefix_sha256"] = tree_digest(work / "prefix")
         info["settings"] = {"executable":exe.name, "time_owner":"libtas", "input_owner":"libtas",
@@ -691,6 +727,13 @@ def _session(ctx,args,resume):
         game = work / "game" / exe.name
         if tree_digest(game.parent) != pin["game_tree"]:
             raise TelosError("game template changed during staging")
+        if trace:
+            proxy = game.parent/"dinput8.dll"
+            shutil.copyfile(trace,proxy)
+            if digest(proxy) != pin["game_trace"]:
+                raise TelosError("game trace changed during staging")
+            env["KPTAS_MOVIE_TRACE"] = "1"
+            info["settings"]["instrumented"] = "K1 game telemetry"
         info["initial_files_sha256"] = save_world(work,"initial")
         if resume:
             parent = read_manifest(resume["previous"])
@@ -721,6 +764,9 @@ def _session(ctx,args,resume):
             info["selected_branch"] = editor.head
             info["history_sha256"] = digest(editor.branches / "history.json")
             info["actions_sha256"] = digest(work / "actions.tsv")
+        elif guest:
+            from .machine_guest import start
+            result = start(info,work,argv,env,game.parent)
         else:
             result = subprocess.run(argv, env=env, cwd=game.parent)
         info["exit_code"] = result.returncode
@@ -738,7 +784,7 @@ def _session(ctx,args,resume):
         info["observations"] = summary
         info["journal_sha256"] = digest(work / "frames.tsv")
         info["complete_linear_playback"] = bool(
-            not recording and args.non_interactive and summary["linear_playback"]
+            not guest and not recording and args.non_interactive and summary["linear_playback"]
             and summary["last"] == count - 1 and summary["rows"] >= count - 1
             and info["source_sha256"] == info["movie_sha256"])
         if args.start:
@@ -753,7 +799,9 @@ def _session(ctx,args,resume):
             expected = "".join(f"{n}\t{int(n == new)}\n" for n in sorted((old, new)))
             if not receipt.is_file() or receipt.read_text(encoding="ascii") != expected:
                 raise TelosError("libTAS did not confirm both corrected input frames after rewind")
-        if args.non_interactive and (summary["last"] != count - 1 or
+        if guest and (summary["last"] != count-1 or not summary["linear_playback"]):
+            raise TelosError("machine guest ended before the last input boundary")
+        if args.non_interactive and not guest and (summary["last"] != count - 1 or
                                      (not args.rewind and not info["complete_linear_playback"])):
             raise TelosError("playback ended early or diverged from the movie frame sequence")
         if live:
@@ -770,6 +818,8 @@ def _session(ctx,args,resume):
         subprocess.run(["wineserver","-w"], env=env, cwd=work, check=True, timeout=90)
         info["final_files_sha256"] = save_world(work,"final")
         seal_observations(work, info)
+        if trace:
+            movie_engine.seal(work,info)
         movie_world.modules(work,info)
         movie_signals.seal(work,info,signals)
         seal_trace(work,info)

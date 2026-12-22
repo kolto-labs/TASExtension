@@ -76,6 +76,18 @@ def seal_trace(work, info):
             print(i,frame,*slot,returns,draw,sec,ns,sep="\t",file=out)
     info.update(visits_sha256=digest(visits),trace_schema=SCHEMA,
                 unavailable=["engine_gate","subtick","game_input_poll","exact_video_join"])
+    if info.get("engine"):
+        from itertools import zip_longest
+        joined = work/"engine-visits.tsv"
+        with visits.open() as source, (work/"engine.tsv").open() as trace, joined.open("x") as out:
+            from .movie_engine import COLUMNS
+            out.write(source.readline().rstrip()+"\t"+"\t".join(COLUMNS[1:])+"\n")
+            for visit,row in zip_longest(source,trace):
+                if not visit or not row or visit.split()[1] != row.split()[0]:
+                    raise TelosError("game and frontend boundaries differ")
+                out.write(visit.rstrip()+"\t"+row.partition("\t")[2])
+        info["engine_visits_sha256"] = digest(joined)
+        info["unavailable"] = ["poll_to_specific_input","exact_video_join"]
     with inputs.open() as f:
         last = 0
         covered = 0

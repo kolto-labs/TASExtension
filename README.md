@@ -10,6 +10,8 @@ The TAS part is the KPTASInterface project. Its package, and the demo, are calle
 
 [Run KotOR under Wine with libTAS](KPTASInterface/docs/libtas.md) using the Telos CLI. Sessions support recording, frame advance, rotating savestates, rewind, key corrections and capture comparison. The browser piano roll can open `.ltm` inputs and local `.tasview` captures. The libTAS path uses presentation frames. The engine journal results below apply to the separate shim path. Native KotOR replay and restoration with libTAS still need game-specific validation.
 
+[Whole-guest rewind and K1 game tracing](KPTASInterface/docs/machine.md) describe the experimental QEMU controller, why a process slot misses Wine state, how to record a held correction, and what still needs real game evidence.
+
 ## Quickstart
 
 Python 3.11 or newer, standard library only. No game needed. From the repo root:

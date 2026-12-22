@@ -3,6 +3,9 @@ import ctypes
 import json
 import os
 import struct
+import shutil
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -33,10 +36,40 @@ def save_world(work, label):
     return digest(path)
 
 
+def display_census(env):
+    # Read only the configured X display. Keep incomplete entries explicit.
+    result = {}
+    for name,args in (("glxinfo",["-B"]),("xrandr",["--current"]),
+                      ("setxkbmap",["-query"]),("xset",["q"])):
+        path = shutil.which(name,path=env.get("PATH"))
+        if not path:
+            result[name] = None
+            continue
+        try:
+            proc = subprocess.run([path,*args],env=env,timeout=8,capture_output=True,
+                                  stdin=subprocess.DEVNULL,text=True,errors="replace")
+            if proc.returncode:
+                result[name] = None
+                continue
+            lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+            if name == "xset":
+                lines = [s for s in lines if s.startswith(("auto repeat delay","acceleration:"))]
+            elif name == "xrandr":
+                lines = [s for s in lines if " connected" in s or "*" in s or s.startswith("Screen ")]
+            elif name == "glxinfo":
+                # Driver memory counters may change with each launch.
+                lines = [s for s in lines if s.startswith(("OpenGL","direct rendering","Device:",
+                                                          "Accelerated:","Vendor:","Version:"))]
+            result[name] = dict(tool=digest(Path(path)),values=lines)
+        except (subprocess.TimeoutExpired,OSError):
+            result[name] = None
+    return result
+
+
 def profile(work,env):
     """Record display selection and CPU capabilities. No portability inference."""
     cpu = Path("/proc/cpuinfo")
-    host = {}
+    host = dict(display=display_census(env),byte_order=sys.byteorder,page_size=os.sysconf("SC_PAGE_SIZE"))
     if cpu.is_file():
         for line in cpu.read_text().partition("\n\n")[0].splitlines():
             key,_,value = line.partition(":")

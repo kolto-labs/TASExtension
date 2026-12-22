@@ -106,13 +106,15 @@ def judge(ctx,args):
         for key,name in (("host_sha256","host.json"),("initial_files_sha256","initial-files.json")):
             if parent.get(key)!=digest(root/name):
                 raise TelosError(f"missing or changed source evidence {name}")
+        if parent["pin"].get("game_trace") and not args.game_trace:
+            raise TelosError("supply the same trusted --game-trace DLL used in this session")
         if parent["pin"].get("signals") and not args.signals:
             raise TelosError("supply the trusted --signals file used for this movie")
         left,right=out/"first.tas",out/"second.tas"
         runs=[]
         for path in (left,right):
             launch=Namespace(action="run",source=root,out=path,exe=args.exe,libtas=args.libtas,
-                signals=args.signals,non_interactive=True,capture=True,live=False,start=None,
+                signals=args.signals,game_trace=args.game_trace,non_interactive=True,capture=True,live=False,start=None,
                 pause_at=None,checkpoint_every=None,rewind=None,retime=None,recover=None)
             session_command(ctx,launch)
             run=checked_capture(path)
@@ -133,6 +135,11 @@ def judge(ctx,args):
             if key=="signals" and not a["pin"].get("signals"):
                 continue
             diff[key]=first_difference(rows(left/name),rows(right/name),columns)
+        if parent["pin"].get("game_trace"):
+            from .movie_engine import COLUMNS,POLL
+            report["game_input_polls"]=[run["engine"] for run in runs]
+            for key,columns in (("engine",COLUMNS),("polls",POLL)):
+                diff[key]=first_difference(rows(left/(key+".tsv")),rows(right/(key+".tsv")),columns)
         diff["frontend"]=first_difference(emitted(left),emitted(right),
                                             ("frame","focus","restart","wheel","controls"))
         for stream,key in enumerate(("pixels","audio")):
@@ -143,6 +150,10 @@ def judge(ctx,args):
             diff[key]=None if a[key]==b[key] else [a[key],b[key]]
         report["missing"]=missing=[]
         for path,run in zip((left,right),runs):
+            if run.get("engine"):
+                trace = run["engine"]
+                if trace["devices"] != 3 or not trace["polls"] or not trace["gates"]:
+                    missing.append(f"{path.name}: game loops or DirectInput")
             if run.get("observed_frames",0)!=run["observations"]["rows"]:
                 missing.append(f"{path.name}: K1 coverage")
             if not run["observed_modules"] or run["module_gaps"]:

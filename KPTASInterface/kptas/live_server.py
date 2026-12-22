@@ -59,13 +59,13 @@ def handler(control, token):
 
         def reply(self, code, data=b"", mime="application/json"):
             self.send_response(code)
-            self.send_header("Content-Type", mime+"; charset=utf-8")
+            self.send_header("Content-Type", mime if mime=="image/png" else mime+"; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy",
                              "default-src 'none'; script-src 'self'; style-src 'self'; "
-                             "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+                             "connect-src 'self'; img-src blob:; frame-ancestors 'none'; base-uri 'none'")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -78,6 +78,17 @@ def handler(control, token):
             if self.path in public:
                 mime, data = public[self.path]
                 return self.reply(200, data, mime)
+            if self.path == "/display":
+                if not self.authorized():
+                    return self.reply(401)
+                try:
+                    with os.fdopen(os.open(control/"display.png",os.O_RDONLY|os.O_NOFOLLOW),"rb") as f:
+                        data = f.read(16*1024*1024+1)
+                    if len(data)>16*1024*1024 or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                        return self.reply(503)
+                    return self.reply(200,data,"image/png")
+                except OSError:
+                    return self.reply(503)
             if self.path != "/status":
                 return self.reply(404)
             if not self.authorized():
@@ -102,7 +113,7 @@ def handler(control, token):
                     return self.reply(413)
                 cmd = json.loads(self.rfile.read(size))
                 if (not isinstance(cmd,dict) or type(cmd.get("id")) is not int
-                        or cmd.get("op") not in ("pause","play","step","seek","move","undo","redo","pointer","press","release","wheel","stop","record")
+                        or cmd.get("op") not in ("pause","play","step","seek","move","undo","redo","pointer","press","release","wheel","stop","record","save","hold","lift","finish","until")
                         or not all(type(v) in (str,int) for v in cmd.values())):
                     return self.reply(400)
                 data = json.dumps(cmd)
@@ -128,7 +139,7 @@ def serve(ctx, args):
     session = args.source.resolve(strict=True)
     manifest = read_manifest(session)
     control = session/"control"
-    if (not manifest.get("live") or manifest.get("status") != "running"
+    if (manifest.get("replay") or not manifest.get("live") or manifest.get("status") != "running"
             or not control.is_dir() or control.is_symlink()):
         raise TelosError("select a running live session")
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

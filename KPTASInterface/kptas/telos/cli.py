@@ -215,7 +215,7 @@ def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
         a.out = Path(a.out) if a.out else fresh_path(folder / (a.source.stem + ".tas"))
         return session_command(ctx, a)
     if (a.exe or a.libtas != os.environ.get("LIBTAS_BIN", "libTAS") or a.non_interactive
-            or a.signals or a.live or a.recover is not None or a.capture or a.rewind or a.retime or a.checkpoint_every is not None or a.pause_at is not None):
+            or a.game_trace or a.signals or a.live or a.recover is not None or a.capture or a.rewind or a.retime or a.checkpoint_every is not None or a.pause_at is not None):
         raise TelosError("movie session options require --backend libtas")
     score = ctx.compile(a.score)
     if a.start:
@@ -671,6 +671,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--exe",type=Path)
     s.add_argument("--libtas",default=os.environ.get("LIBTAS_BIN","libTAS"))
     s.add_argument("--signals",type=Path)
+    s.add_argument("--game-trace",type=Path,metavar="DLL")
     s.add_argument("--out",type=Path,required=True)
     s = cmd("clip",clip,"export a standalone MP4 from a completed linear capture",actions)
     s.add_argument("source",type=Path)
@@ -687,6 +688,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--non-interactive", action="store_true")
         sp.add_argument("--recover", metavar="HEAD_OR_INDEX",
                         help="recover a live session branch into a new session, even after interruption")
+        sp.add_argument("--game-trace",type=Path,metavar="DLL",help="trusted K1 game telemetry shim")
         sp.add_argument("--signals", type=Path,help="trusted read-only build profile")
         sp.add_argument("--live", action="store_true", help="edit a movie through the Stasis control directory")
         sp.add_argument("--capture", action="store_true", help="encode and hash audio/video")
@@ -697,11 +699,25 @@ def build_parser() -> argparse.ArgumentParser:
                         help="rotate through the ten session savestate slots")
         sp.add_argument("--pause-at", type=int, metavar="FRAME")
 
+    s = cmd("machine", movie_command, "edit with whole Linux guest checkpoints", actions)
+    s.add_argument("source",type=Path,help="initial .ltm or sealed machine session")
+    s.add_argument("--image",type=Path,help="trusted standalone Linux qcow2 for a new machine")
+    s.add_argument("--target",type=int,default=1,help="initial held frame")
+    s.add_argument("--out","-o",type=Path,required=True)
+    s.add_argument("--replay",action="store_true",help="replay a sealed branch from its boot checkpoint without edits")
+    s.add_argument("--profile-sha256",help="require a specific guest signals.json digest")
+    s.add_argument("--preview",action="store_true",help="share the whole guest display with the controller")
+    s.add_argument("--headless",action="store_true",help="only show the guest in the controller")
+    s.add_argument("--ram",type=int,default=4096,help="guest RAM in MiB")
+    s.add_argument("--slots",type=int,default=5)
+    s.add_argument("--every",type=int,default=600,help="checkpoint interval in movie frames")
+
     s = cmd("run", movie_command, "start an isolated Wine and libTAS session", actions)
     s.add_argument("source", type=Path, nargs="?", help="score, .ltm or session (omit to record)")
     s.add_argument("--out", "-o", required=True, type=Path, help="new private session directory")
     s.add_argument("--from", dest="start", metavar="SESSION@FRAME")
     session_options(s)
+    s.add_argument("--machine-guest",action="store_true",help="dedicated VM serial input controller")
 
     for action in ("record", "play"):
         s = cmd(action, movie_command, f"{action} with the libTAS input editor", actions)

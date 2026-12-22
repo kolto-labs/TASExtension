@@ -1,0 +1,19 @@
+[Unit]
+Description=Stage the read-only Stasis firmware movie
+After=systemd-modules-load.service
+Before=display-manager.service
+ConditionVirtualization=qemu
+
+[Service]
+Type=oneshot
+RuntimeDirectory=stasis
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/install -m 0444 /sys/firmware/qemu_fw_cfg/by_name/opt/org.kptas/movie/raw /run/stasis/source.ltm
+RemainAfterExit=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

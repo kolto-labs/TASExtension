@@ -12,7 +12,21 @@ panel.innerHTML = `
     <button data-op="stop" disabled>Stop take</button>
     <label>Frame <input id="target" type="number" min="1"></label>
     <button data-op="seek">Seek</button>
+    <button data-op="save" hidden>Save machine</button>
   </div>
+  <figure hidden><img alt="Guest desktop"><figcaption></figcaption></figure>
+  <section id="live-events" hidden>
+    <div class="live-row">
+      <select id="rule" aria-label="Game event"></select>
+      <label>Timeout <input id="limit" type="number" min="1" value="120"></label>
+      <button data-op="until">Run to event</button>
+    </div>
+    <div class="live-row">
+      <select id="milestone" aria-label="Observed frame"></select>
+      <label>Offset <input id="offset" type="number" value="-1"></label>
+      <button id="use-event">Set seek and edit frame</button>
+    </div>
+  </section>
   <small></small><p id="live-sample"></p>
   <pre></pre>
   <div class="live-row">
@@ -21,6 +35,9 @@ panel.innerHTML = `
     <label>To <input id="new" type="number" min="1"></label>
     <label>Length <input id="live-length" type="number" min="1" value="1"></label>
     <button data-op="move">Move input</button>
+    <button data-op="hold" hidden>Record hold</button>
+    <button data-op="lift" hidden>Record release</button>
+    <button data-op="finish" hidden>Finish recording</button>
     <button data-op="record" title="Add this key to one frame during playback">Record tap</button>
   </div>
   <div class="live-row">
@@ -39,7 +56,7 @@ panel.innerHTML = `
     <button data-op="undo">Undo</button><select id="child" aria-label="Child branch"></select>
     <button data-op="redo">Redo</button>
   </div>
-  <p>Pause and rewind before both taps. Only saved slots have frontend acknowledgements.
+  <p id="live-help">Pause and rewind before both taps. Only saved slots have frontend acknowledgements.
   Resume within five minutes or playback resumes automatically.</p>`;
 document.body.append(panel);
 const el = selector => panel.querySelector(selector);
@@ -82,7 +99,41 @@ document.querySelector('#open-live').onclick = async () => {
   } catch (e) { if (e.name !== 'AbortError') window.alert(e.message); }
 };
 el('#live-close').onclick = () => panel.close();
-panel.onclose = () => { clearTimeout(timer); directory = null; };
+let screenUrl, screenHash, fetching = false;
+function clearScreen() {
+  if (screenUrl) URL.revokeObjectURL(screenUrl);
+  screenUrl = screenHash = null;
+  el('figure').hidden = true;
+  el('img').removeAttribute('src');
+}
+panel.onclose = () => { clearTimeout(timer); directory = null; clearScreen(); };
+async function display(current, screen) {
+  if (!screen) { clearScreen(); return; }
+  if (fetching) return;
+  if (screenHash !== screen.sha256) {
+    fetching = true;
+    try {
+      let blob;
+      if (current.token) {
+        const r = await fetch('/display',{headers:{Authorization:'Bearer '+current.token},
+          credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(5000)});
+        if (!r.ok) return;
+        blob = await r.blob();
+      } else blob = await (await current.getFileHandle('display.png')).getFile();
+      if (blob.size > 16777216) return;
+      const buffer = await blob.arrayBuffer();
+      const hash = await crypto.subtle.digest('SHA-256',buffer);
+      const hex = Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('');
+      if (hex !== screen.sha256 || current !== directory || view?.screen?.sha256 !== hex) return;
+      clearScreen();
+      screenHash = hex;
+      screenUrl = URL.createObjectURL(new Blob([buffer],{type:'image/png'}));
+      el('img').src = screenUrl;
+    } finally { fetching = false; }
+  }
+  el('figure').hidden = false;
+  el('figcaption').textContent = 'Guest display sampled at movie frame '+screen.frame;
+}
 async function refresh() {
   const current = directory;
   try {
@@ -96,6 +147,7 @@ async function refresh() {
     }
     if (current !== directory) return;
     view = next;
+    display(current,view.screen).catch(showError);
     if (view.id >= waitingFor) waitingFor = 0;
     if (view.state === 'rebooting') {
       el('output').textContent = 'No compatible slot. Replaying from boot to frame '+view.target;
@@ -103,14 +155,20 @@ async function refresh() {
       return;
     }
     if (view.state === 'closed') {
-      el('output').textContent = 'Session closed';
+      el('output').textContent = view.error || 'Session closed';
       return;
     }
     el('output').textContent = view.error ||
       `Boot ${view.boot} · Frame ${view.frame} / ${view.count-1} · ${view.state} · branch ${view.branch} · ${view.result}`;
     el('[data-op="stop"]').disabled = !view.stop;
     el('[data-op="wheel"]').disabled = !view.wheel;
-    el('small').textContent = 'File generation '+view.generation+' · '+view.checked + ' matching K1 samples · ' + (view.confirmations === 'acknowledged' ? 'Saved slots  ' : 'Requested slots  ') + Object.entries(view.slots).map(([i,n])=>i+' @ '+n).join('  ');
+    for (const op of ['save','hold','lift','finish']) el('[data-op="'+op+'"]').hidden = !view.machine;
+    if (view.recording) el('output').textContent += ' · Recording ' +
+      Object.entries(view.recording).map(([key,v]) => key + (v ? ' ↓' : ' ↑')).join(' ');
+    el('#live-help').textContent = view.machine
+      ? 'Whole guest paused on hold. Seek to replay from a compatible machine checkpoint.'
+      : 'Pause and rewind before both taps. Resume within five minutes or playback resumes automatically.';
+    el('small').textContent = (view.machine ? 'Machine generation ' : 'File generation ')+view.generation+' · '+view.checked + ' matching samples · ' + (view.confirmations === 'acknowledged' ? 'Saved slots  ' : 'Requested slots  ') + Object.entries(view.slots).map(([i,n])=>i+' @ '+n).join('  ');
     el('pre').textContent = view.rows.map(([n,hz,text]) =>
       (n === view.frame ? '▶ ' : '  ') + String(n).padStart(8) + '   ' + hz + ' Hz   ' + text).join('\n');
     const s = view.sample;
@@ -120,6 +178,18 @@ async function refresh() {
         (s.client ? ' · Module '+s.cmod+' · Player '+s.cpid : '') +
         (s.server ? ' · Pause '+s.pause+' · MTM '+s.mtm : '')
       : 'No mapped K1 sample';
+    el('#live-events').hidden = !view.rules?.length;
+    if (view.rules?.length) {
+      for (const [name,items] of [['#rule',view.rules.map(label=>[label,label])],
+        ['#milestone',view.markers.map(([frame,label])=>[frame+' · '+label,frame])]]) {
+        const box = el(name);
+        if (box.dataset.items !== JSON.stringify(items)) {
+          box.replaceChildren(...items.map(([label,value])=>new Option(label,value)));
+          box.dataset.items = JSON.stringify(items);
+        }
+      }
+      el('#use-event').disabled = !view.markers.length;
+    }
     const select = el('#child');
     if (select.dataset.branch !== JSON.stringify([view.branch,view.children])) {
       select.replaceChildren(...view.children.map(i=>new Option('Branch '+i, i)));
@@ -128,6 +198,11 @@ async function refresh() {
   } catch(e) { showError(e); }
   if (directory === current) timer = setTimeout(refresh, 120);
 }
+el('#use-event').onclick = () => {
+  const n = Number(el('#milestone').value) + Number(el('#offset').value);
+  if (!view || !Number.isInteger(n) || n < 1 || n >= view.count) return showError(Error('Choose a playable frame.'));
+  el('#target').value = el('#live-at').value = n;
+};
 panel.querySelectorAll('[data-op]').forEach(button => button.onclick = async () => {
   if (!view || waitingFor || sending || view.busy || view.state === 'closed') return;
   sending = true;
@@ -136,6 +211,7 @@ panel.querySelectorAll('[data-op]').forEach(button => button.onclick = async () 
       length:el('#live-length').value, old:el('#old').value, new:el('#new').value, target:el('#target').value,
       at:el('#live-at').value || view.frame, mode:el('#pointer-mode').value,
       wheel:el('#wheel').value, x:el('#pointer-x').value, y:el('#pointer-y').value, branch:el('#child').value};
+    if (cmd.op === 'until') Object.assign(cmd,{event:el('#rule').value,limit:el('#limit').value});
     if (new TextEncoder().encode(JSON.stringify(cmd)).length > 2048) throw Error("Command too large");
     if (directory.token) {
       await remote(directory, cmd);

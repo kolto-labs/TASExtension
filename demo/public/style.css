@@ -399,3 +399,6 @@ dialog::backdrop { background: rgba(5, 7, 10, 0.7); }
 #route-panel video { width: 100%; height: min(49vh, 540px); background: #000; margin: 10px 0; }
 #route-panel input[type=range] { width: 100%; margin: 10px 0; }
 #route-panel pre { overflow: auto; max-height: 20vh; color: #b5eddd; }
+
+#live-panel figure {margin: 8px 0}
+#live-panel figure img {display:block;width:100%;max-height:42vh;object-fit:contain;background:#03090e}

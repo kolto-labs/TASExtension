@@ -37,11 +37,13 @@ __declspec(dllexport) HRESULT WINAPI DirectInput8Create(HINSTANCE hinst, DWORD v
         if (n && n < MAX_PATH - 16) {
             memcpy(path + n, "\\dinput8.dll", 13);
             HMODULE m = LoadLibraryA(path);
-            if (m) g_real_di8c = (di8c_t)(void *)GetProcAddress(m, "DirectInput8Create");
+            if (m && m != g_self) g_real_di8c = (di8c_t)(void *)GetProcAddress(m, "DirectInput8Create");
         }
     }
     if (!g_real_di8c) return E_FAIL;
-    return g_real_di8c(hinst, ver, riid, out, outer);
+    HRESULT hr = g_real_di8c(hinst, ver, riid, out, outer);
+    if (g_movie_trace && SUCCEEDED(hr) && out && *out) movie_device(*out,0);
+    return hr;
 }
 
 static void capture_modlist(void) {
@@ -85,6 +87,11 @@ static void attach(void) {
     slog_init();
     slog("==== %s %s attach tid=%x ====", SHIM_NAME, SHIM_VERSION, g_main_rtid);
     capture_modlist();
+    if (GetEnvironmentVariableA("KPTAS_MOVIE_TRACE",tmp,sizeof tmp)) {
+        if (GetEnvironmentVariableA("KPTAS_PORT",tmp,sizeof tmp) || !verify_exe() || !movie_begin())
+            slog("movie trace unavailable");
+        return;
+    }
     if (!GetEnvironmentVariableA("KPTAS_PORT", tmp, sizeof tmp)) {
         slog("KPTAS_PORT unset: passive");
         return;

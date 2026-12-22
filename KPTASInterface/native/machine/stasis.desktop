@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Stasis movie guest
+Exec=/usr/local/bin/stasis-guest
+Terminal=false

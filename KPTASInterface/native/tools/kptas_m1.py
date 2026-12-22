@@ -54,7 +54,7 @@ def winpath(p: Path) -> str:
 
 def reset_stage(stage: Path, pin: Path, dll: Path) -> None:
     shutil.copyfile(pin / "swkotor.ini", stage / "swkotor.ini")
-    for d in ("Saves", "Temp", "currentgame", "logs", "Tempclient", "LocalVault", "DMVault", "ServerVault"):
+    for d in ("Saves", "Temp", "currentgame", "gameinprogress", "logs", "Tempclient", "LocalVault", "DMVault", "ServerVault"):
         p = stage / d
         if p.is_symlink():
             raise SystemExit(f"refusing to touch symlinked {p}")
@@ -265,8 +265,14 @@ def cmd_run(a) -> int:
     a.session.mkdir(parents=True, exist_ok=True)
     for f in ("kptas_shim.log", "game.out"):
         (a.session / f).unlink(missing_ok=True)
+    if __package__:
+        from . import stage_pin
+    else:
+        import stage_pin
+    pin = stage_pin.prepare(a)
     kill_wine(a.prefix)
     reset_stage(a.stage, a.pin, a.dll)
+    stage_pin.check_copy(a,pin)
 
     srv = socket.socket()
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -297,6 +303,7 @@ def cmd_run(a) -> int:
             raise
         print(f"hello: shim={hello['shim']} text_sha256={hello['text_sha256'][:16]} "
               f"seed_hooked={hello['seed_hooked']} context={hello['caps']['context']} hooks={len(hello['hooks'])}")
+        stage_pin.admit(hello,pin)
         if hello["caps"].get("wire_revision") != 3 or hello["caps"].get("poll_schema") != 1:
             raise RuntimeError("rebuild the paired native shim")
         (a.session / "hello.json").write_text(json.dumps(hello, indent=1, sort_keys=True))

@@ -211,6 +211,13 @@ extern WNDPROC g_wndproc_orig[4];
 void msg_synth_push(UINT m, WPARAM w, LPARAM l);
 int msg_synth_peek(MSG *out);
 
+/* Diagnostic libTAS playback only. The native scheduler stays inactive. */
+extern int g_movie_trace;
+int movie_begin(void);
+void movie_gate(void);
+void movie_rng(u32 site, u32 value, int seed);
+void movie_device(void *self,u32 kind);
+
 /* ---- gate.c ---- */
 typedef struct {
     int started;

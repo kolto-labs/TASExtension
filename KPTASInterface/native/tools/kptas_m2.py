@@ -451,8 +451,14 @@ def cmd_run(a) -> int:
     a.session.mkdir(parents=True, exist_ok=True)
     for f in ("kptas_shim.log", "game.out"):
         (a.session / f).unlink(missing_ok=True)
+    if __package__:
+        from . import stage_pin
+    else:
+        import stage_pin
+    pin = stage_pin.prepare(a)
     kill_wine(a.prefix)
     reset_stage(a)
+    stage_pin.check_copy(a,pin)
     ring_path = out.with_suffix(".ring")
     ring = Ring(ring_path, a.ring_mb)
     store = Store(out.with_suffix(".pages") if a.page_log else None, set(targets), windows, a.win_content)
@@ -513,6 +519,7 @@ def cmd_run(a) -> int:
     report = {"targets": targets, "continue": cont, "restores": []}
     try:
         hello = w.call("hello", {"proto": "kptas-wire/1","wire_revision":3}, timeout=60)
+        stage_pin.admit(hello,pin)
         if hello["caps"].get("wire_revision") != 3 or hello["caps"].get("poll_schema") != 1:
             raise RuntimeError("rebuild the paired native shim")
         (a.session / "hello.json").write_text(json.dumps(hello, indent=1, sort_keys=True))

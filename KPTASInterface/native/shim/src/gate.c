@@ -254,6 +254,10 @@ static int g_serving_synth;
 
 static BOOL WINAPI hk_PeekMessageA(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
     u32 ret = (u32)(uintptr_t)__builtin_return_address(0);
+    if (g_movie_trace) {
+        if (ret == GATE_RET && !g_us_depth && cur_rtid() == g_main_rtid) movie_gate();
+        return r_PeekMessageA(m,h,a,b,r);
+    }
     if (ret == GATE_RET && g_us_depth == 0 && g_gate.started && cur_rtid() == g_main_rtid && K->cur == 0 &&
         !g_in_gate) {
         DWORD le = GetLastError();
@@ -297,8 +301,10 @@ void gate_install(void) {
     static const u8 l_call[] = {5, 0};
     static const u8 e_ghrt[6] = {0x83, 0xec, 0x08, 0x56, 0x8b, 0xf1};
 
-    if (detour(EXE_ENTRY, e_entry, 7, l_entry, (void *)st_entry, &t_entry)) hooks_note("exe:entry");
-    else slog("detour entry failed");
+    if (!g_movie_trace) {
+        if (detour(EXE_ENTRY, e_entry, 7, l_entry, (void *)st_entry, &t_entry)) hooks_note("exe:entry");
+        else slog("detour entry failed");
+    }
     if (detour(ADDR_CLIENT_LOOP, e_loop, 6, l_loop, (void *)st_client, &t_client)) hooks_note("exe:ClientMainLoop");
     else slog("detour client loop failed");
     if (detour(ADDR_SERVER_LOOP, e_loop, 6, l_loop, (void *)st_server, &t_server)) hooks_note("exe:ServerMainLoop");
@@ -311,7 +317,7 @@ void gate_install(void) {
     else slog("detour rand failed");
     if (detour(ADDR_SRAND, e_srand, 5, l_call, (void *)st_srand, &t_srand)) hooks_note("exe:srand");
     else slog("detour srand failed");
-    if (g_clk.mode == 0) {
+    if (!g_movie_trace && g_clk.mode == 0) {
         if (memcmp((void *)(uintptr_t)ADDR_GHRT_INT, e_ghrt, 6) == 0 && patch_jmp(ADDR_GHRT_INT, (void *)hk_ghrt))
             hooks_note("exe:GetHighResolutionTimer");
         else slog("GetHighResolutionTimer patch failed");

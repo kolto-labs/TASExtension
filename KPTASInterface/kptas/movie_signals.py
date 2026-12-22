@@ -23,6 +23,11 @@ def load_profile(exe,path):
         if (type(sentinel)!=int or not 65536<=sentinel<=0x7ffffffc or sentinel%4
                 or type(word)!=int or not 1<=word<=0xffffffff):
             raise ValueError("invalid mapping sentinel")
+        if "image_range" in profile:
+            address,size = profile["image_range"]
+            if (type(address)!=int or type(size)!=int or not 1<=size<=1048576 or
+                    not 65536<=address<=0x80000000-size):
+                raise ValueError("invalid image observation range")
         fields = profile["fields"]
         if not isinstance(fields,dict) or not 1<=len(fields)<=128:
             raise ValueError("expected 1..128 named fields")
@@ -57,6 +62,7 @@ def script(work,profile,count):
 
 
 SCRIPT=r"""
+local signalSample,signalEvents
 local signalLog = assert(io.open("@DIR@/signals.tsv","w"))
 local eventLog = assert(io.open("@DIR@/signals.events","w"))
 signalLog:setvbuf("line")
@@ -78,13 +84,17 @@ callback.onFrame(function()
     visitNumber = visitNumber+1
     if n ~= prior+1 then streak = {} end
     prior = n
+    signalEvents = {}
     local mapped = memory.checkedU32 and memory.checkedU32(@ADDRESS@) == @WORD@
     local values = {}
     for i,chain in ipairs(chains) do values[i] = mapped and sample(chain) or "?" end
+    signalSample = table.concat(values,",")
     signalLog:write(visitNumber,"\t",n,"\t",table.concat(values,"\t"),"\n")
     for i,rule in ipairs(rules) do
         streak[i] = values[rule[1]] == rule[2] and (streak[i] or 0)+1 or 0
-        if streak[i] == rule[3] then eventLog:write(visitNumber,"\t",n,"\t",i,"\n") end
+        if streak[i] == rule[3] then
+            signalEvents[#signalEvents+1] = i
+            eventLog:write(visitNumber,"\t",n,"\t",i,"\n") end
     end
 end)
 """

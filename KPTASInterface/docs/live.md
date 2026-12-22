@@ -4,6 +4,8 @@ This is an experimental source implementation. No build, gameplay or determinism
 
 See [movie evidence and recovery](movie-evidence.md) for the timeline, automatic boot fallback, process receipts, wheel and tap controls, long-route viewer and comparison commands.
 
+See [whole-guest rewind](machine.md) for the optional machine controller, held recording, event waits, screen previews, K1 tracing and reopening a saved guest. The instructions below refer to ordinary process slots.
+
 ## Edit a routine
 
 Use a dedicated [movie configuration](../examples/libtas.toml). Begin the movie with an idle frame. Choose a trusted browser deployment and game installation. For local control, use a browser with File System Access on the host. For another device, use the optional HTTPS controller below.
@@ -38,13 +40,13 @@ While the live command runs, start the controller in another terminal with a tru
 telos libtas serve take.tas --cert chain.pem --key key.pem --token-file private.token --bind 127.0.0.1 --port 8443
 ```
 
-Loopback is the default. For a trusted private network, bind to the host's private address and use its certificate hostname over HTTPS. Enter the generated token in the page. Anyone with the token can read session status and edit the movie. Use one controller, keep the token private and remove its file after shutdown. Each server start requires a fresh file. The panel only transmits status and commands. Gameplay stays on the Wine display.
+Loopback is the default. For a trusted private network, bind to the host's private address and use its certificate hostname over HTTPS. Enter the generated token in the page. Anyone with the token can read session status and edit the movie. Use one controller, keep the token private and remove its file after shutdown. Each server start requires a fresh file. In ordinary mode gameplay stays on the Wine display. Machine mode can explicitly share guest desktop images with the controller.
 
 ## Acknowledge slot operations
 
 Stock libTAS slot requests are provisional. For explicit frontend receipts, apply `git apply /absolute/path/to/KPTASInterface/native/libtas/slot-receipts.patch` in a clean upstream libTAS v1.4.8 tree, rebuild with Lua, and point LIBTAS_BIN to that build. Installed packages include the patch in share/stasis/patches. The script detects runtime.stateReceipt and checks generation, saved frame and load counter. These receipts cover the frontend's save and restore operations. They cannot establish that Wine and KotOR restored all external state.
 
-Live rewind retains up to 601 K1 samples per slot. Where observations are available it compares the replayed prefix through the pre-input boundary of the first edit. A mismatch holds playback, records the first differing field in actions.tsv and marks the take incomplete. Matched counts cover only the sampled boundaries and fields.
+Live rewind uses a disk-backed observation record for the active input history. Reserve 2304 bytes per movie boundary for continuation.bin. Where observations are available it compares the replayed prefix through the pre-input boundary of the first edit. A mismatch holds playback, records the first differing field in actions.tsv and marks the take incomplete. Matched counts cover only the sampled boundaries and fields.
 
 ## Resolve event timings
 
@@ -76,4 +78,4 @@ The optional K1 observer is enabled by the known GOG executable layout and text 
 
 ## Paired native tools
 
-`telos native-product /trusted/product/root ...` delegates to that checkout's Python package in a separate interpreter. Only use trusted source. It requires the matching separately built DLL and its runtime dependencies. This is a distinct native path. The local C client requires a rebuilt wire revision 3 proxy with poll schema 1. Old proxies are rejected. It defaults to capture, serial slots and fiber context, limits sub-ticks to the HOLO representation, and does not mark ordinary page captures as restore points. Native page restore is restricted to lab. No native proxy is loaded into the libTAS path.
+`telos native-product /trusted/product/root ...` delegates to that checkout's Python package in a separate interpreter. Only use trusted source. It requires the matching separately built DLL and its runtime dependencies. This is a distinct native path. The local C client requires a rebuilt wire revision 3 proxy with poll schema 1. Old proxies are rejected. It defaults to capture, serial slots and fiber context, limits sub-ticks to the HOLO representation, and does not mark ordinary page captures as restore points. Native page restore is restricted to lab. The default libTAS session uses builtin DirectInput. The explicit --game-trace option enables diagnostic forwarding through the matching DLL without starting its wire server.

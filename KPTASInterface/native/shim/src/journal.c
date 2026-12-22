@@ -52,6 +52,7 @@ void journal_tick_reset(void) {
 }
 
 void rand_count(u32 site) {
+    if (g_movie_trace) { movie_rng(site,0,0); return; }
     if (cur_rtid() != g_main_rtid) { g_rand_other++; return; }
     u32 h = (site * 2654435761u) >> 21;
     for (u32 i = 0; i < RSLOTS; i++) {
@@ -68,6 +69,7 @@ void rand_count(u32 site) {
 }
 
 void srand_note(u32 site, u32 seed) {
+    if (g_movie_trace) { movie_rng(site,seed,1); return; }
     g_srand_n++;
     u32 rec[3] = {site, seed, cur_rtid() == g_main_rtid};
     blake2s_update(&g_srand_h, rec, sizeof rec);

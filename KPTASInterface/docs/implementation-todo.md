@@ -15,13 +15,13 @@ See [movie evidence and recovery](movie-evidence.md) for the managed workflow. T
 | 01 | Separate paired product launcher, wire v3 and poll schema identity, M1 and M2 clients. | Other product revisions require their own checkout and DLL. |
 | 02 | libTAS owns movie, time and slots. Supervisor owns evidence and branch edits. Hands-off is separate. | No game tier qualification. |
 | 03 | Versioned score spans, visit numbers, frontend observations, branch IDs, projected epochs and media index. | No exact gate, poll and PTS join. |
-| 04 | Both milestone clients negotiate before start, M1 drains a journal ring. | Native file pin admission and full capability parity. |
-| 05 | Shared M1 input conversion, tick and digest checks, bounded native poll sequence with loss rejection. | Movie and native input observation remain separate. |
-| 06 | Unknown input digest remains absent. Restore batches are separate and waits reject unsupported signals. | Native report still aggregates some verbs across a batch. |
+| 04 | Both milestone clients negotiate before start, M1 drains a journal ring. | Staged file admission added below. Capability parity remains open. |
+| 05 | Shared M1 input conversion, tick and digest checks, bounded native poll sequence with loss rejection. | K1 diagnostic mode joins reads to observed visits. Exact consumption remains open. |
+| 06 | Unknown input digest remains absent. Restore batches are separate and waits reject unsupported signals. | Batch summaries now have per-tick verb masks in the native side logs. Fault-path evidence is pending. |
 | 07 | Movie requested, resolved and applied settings and source provenance. | Null means application unknown. Native settings coverage remains partial. |
 | 08 | SimGame file adapter handles plan, root, stats and continuation identity. | Simulator only. No shim wire emulation. |
 | 09 | CPU, environment, mappings, module samples, prefix, game and file manifests. | No complete dependency or driver census. |
-| 10 | Local and HTTPS controller including Stop take, Record tap and boot fallback. | No continuous browser recording or game video stream. |
+| 10 | Local and HTTPS controller including Stop take, Record tap and boot fallback. | Machine mode adds sustained recording and sampled screen previews. Continuous high-rate video remains open. |
 | 11 | Key and button state, pointer, wheel, input readback and focus flag journal. | No general transforms, live focus editing or full game-side consumption. |
 | 12 | Frozen directories run directly, with source spans and ordered event resolution. | Save-start orchestration and arbitrary score verbs. |
 | 13 | Frontend patch logs child start, restart and wait status. Scripted restart rows remain explicit. | No reliable cancellation classification or arbitrary Alt+F4 recovery. |
@@ -29,7 +29,7 @@ See [movie evidence and recovery](movie-evidence.md) for the managed workflow. T
 | 15 | Single-frame, range, undo, redo and live tap workflow. | Real missed-Enter demonstration and sustained punch-in. |
 | 16 | Committed immutable movies, prefix lineage comparison, recovery and linked history across boots. | Boot interruption and power loss qualification. |
 | 17 | Chunked long-route import for review and indexed live windows. | Full movie recompression on edits remains. |
-| 18 | Separate native ordered device reads and movie input visits. | No shared engine-gate trace under libTAS. |
+| 18 | Separate native ordered device reads and movie input visits. | K1 trace now links engine gates to visits. Blocking intervals still need characterization. |
 | 19 | Profile-defined event predicates with debounce, ordered session resolution and process events. | Validated predicates for individual builds, blocking loads and event-relative UI. |
 | 20 | Existing virtual clock and slot scheduling, feature refusals and wait diagnostics. | Complete clock-provider, timer, TLS and worker coverage. |
 | 21 | Field-specific comparison, optional read-only chains, nearby milestones and score location. | Full party, RNG, animation and engine state. |
@@ -46,6 +46,20 @@ See [movie evidence and recovery](movie-evidence.md) for the managed workflow. T
 | 32 | Host census and profile comparison. | Cross-machine qualification, Windows delivery and reference math. |
 | 33 | Exact executable and sentinel admission for custom observer profiles. | Independent Steam and K2 layouts, bindings, hook tables and coexistence. |
 | 34 | Overlay provenance, timing, candidate intervals and per-edge review decisions. | Actual footage review. Optional search remains deferred. |
+
+### Whole-guest and game observation update
+
+These updates extend the item-by-item record above. See [machine setup and restore semantics](machine.md). No builds, game sessions, comparative runs or runner reviews were performed in this pass.
+
+| Items | Implemented in source | Still open |
+|---|---|---|
+| 01–08 | Both native clients admit staged file hashes and compare loaded runtime identities. The server advertises restore only in lab and emits a per-tick verb mask in each tick push. Optional K1 instrumentation joins poll serial, device, timing, engine gate and frontend visit. | Native fault-path evidence, capability and option parity, independent integration receipts and exact input-to-poll causality. |
+| 09–13 | Host display, keyboard, GLX and pointer census. Optional authenticated guest screenshots, persistent key and button overrides, movie row acknowledgements. | Continuous pointer recording, focus and physical input transforms, launch from arbitrary save, Alt+F4 recovery and general cross-process editing. |
+| 14–17 | Whole guest slots, pre-input prefix checks, challenge on restore, retained first checkpoint, disk-backed continuation data, SQLite visits, reopening sealed sessions and batched sustained edits. | Power-loss recovery of in-flight takes, chunked movie rewrites and 60 fps workflow demonstration. |
+| 18–22 | Diagnostic loop, update, module, RNG and clock observations, real Wine device read digests, per-visit comparison and profiled game event waits with offsets. | Dynamic providers, deterministic worker and TLS behavior, validated per-game predicates, full semantic state and native operations. |
+| 23–27 | QEMU internal checkpoints capture the private software machine around Wine. The host rejects missing receipts, incompatible inputs, incomplete observations and replay differences. | Full resource and continuation evidence, independent memory roots, graphics and audio fidelity, and native page and handle restoration outside the VM. |
+| 28–30 | Two-run comparison includes optional game activity and ordered polls. Machine controller shows sampled guest output and retains visit history. | Independent qualification, complete hands-off census, aligned capture and correction video. |
+| 31–34 | Machine mode admits hash-pinned image ranges and named signals for additional builds. Host census records more display and CPU facts. | Real fixtures, Steam and K2 tables, reference math and Windows portability, runner feedback and review of actual footage. |
 
 ## P0 · Establish one execution path and remove misleading success signals
 

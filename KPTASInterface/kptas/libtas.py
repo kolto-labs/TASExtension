@@ -433,6 +433,9 @@ def launch(binary, game, mode, movie, rewind=None, non_interactive=False):
 
 
 def command(ctx, args):
+    if args.action == "machine":
+        from .machine import command as machine_command
+        return machine_command(ctx,args)
     if args.action in ("run", "compare", "review"):
         from .libtas_session import session_command
         return session_command(ctx, args)

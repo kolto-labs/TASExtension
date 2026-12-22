@@ -83,8 +83,25 @@ end
 local fileEpoch = fileGeneration()
 -- The observation at the fork precedes its edited input.
 local samples, checking, checked = {}, nil, 0
+-- One seekable baseline per current lineage. All slots refer to the same
+-- prefix. Invalidate the suffix logically before reusing its records.
+local baseline = assert(io.open(root.."continuation.bin","w+b"))
+local width, high = 2304, -1
+local function sampleRow()
+    local row = k1sample and table.concat(k1sample," ") or "?"
+    return row.." "..(signalSample or "-").." "..(engineSample or "-")
+end
+local function remember(n)
+    if n <= high then return end
+    local row = sampleRow()
+    assert(#row < width)
+    assert(baseline:seek("set",n*width))
+    assert(baseline:write(row,string.rep(" ",width-#row)))
+    high = n
+end
 local fields = {@FIELDS@}
 local function invalidate(first)
+    high = math.min(high,first)
     if checking then checking.limit = math.min(checking.limit,first) end
     for slot,series in pairs(samples) do
         series.limit = math.min(series.limit,first)
@@ -121,6 +138,7 @@ callback.onFrame(function()
     if n >= @END@ then return end
     local current = fileGeneration()
     if current ~= fileEpoch then
+        high = n-1
         slots,samples,saving,checking,fileEpoch = {},{},nil,nil,current
         log:write("file_boundary\t",n,"\t",current,"\n")
         if pending then fail(n,"files_changed_during_load") end
@@ -155,14 +173,17 @@ callback.onFrame(function()
         pending = nil
     elseif n < previous then
         held, slots, result = true, {}, "external_rewind"
-        samples, checking = {}, nil
+        samples, checking, high = {}, nil, n-1
     end
     if checking then
         if n > checking.limit or n > checking.last then
             checking = nil
         else
-            local want = checking[n]
-            if want and k1sample then
+            assert(baseline:seek("set",n*width))
+            local saved = assert(baseline:read(width)):match("^(.-)%s*$")
+            local want = {}
+            for value in saved:gmatch("%S+") do want[#want+1] = tonumber(value) or value end
+            if want[1] ~= "?" and k1sample then
                 for i=1,#fields do
                     if want[i] ~= k1sample[i] then
                         result = "diverged_"..fields[i]
@@ -172,16 +193,20 @@ callback.onFrame(function()
                         break
                     end
                 end
-                if checking then checked = checked+1 end
-            elseif want then
-                fail(n,"observer_lost")
-                held,stopAt,checking,result = true,nil,nil,"observer_lost"
+                if checking and saved == sampleRow() then checked = checked+1 end
+            end
+            if checking and saved ~= sampleRow() then
+                log:write("sample_mismatch\t",n,"\t",saved,"\t",sampleRow(),"\n")
+                slots,samples,checking = {},{},nil
+                fail(n,"observation_changed")
+                held,stopAt,checking,result = true,nil,nil,"observation_changed"
             end
         end
     end
+    remember(n)
     for _,series in pairs(samples) do
         if n > series.last and n <= series.limit then
-            series[n],series.last = k1sample,n
+            series.last = n
         end
     end
     previous = n
@@ -284,7 +309,7 @@ callback.onFrame(function()
         generation = generation+1
         local slot = (generation-1)%10+1
         anchors[slot] = {branch=activeBranch,generation=generation}
-        samples[slot] = {start=n, last=n, limit=n+600, [n]=k1sample}
+        samples[slot] = {start=n, last=n, limit=@END@-1}
         if receipt then
             slots[slot], versions[slot] = nil, nil
             saving = {slot=slot,frame=n,old=receipt(slot)}
@@ -446,13 +471,13 @@ class Editor:
         pos = rows.tell()
         text = rows.readline().decode("ascii").rstrip("\r\n")
         read_frame(text,self.rate)
-        fields = text.split("|")[1:-1]
+        fields = text.split("|")[1:-1] if text != "|" else []
         key = req.get("key")
         if req["op"] in ("pointer","wheel") or key in BUTTONS:
             i = next((i for i,f in enumerate(fields) if f.startswith("M")),None)
             if i is None:
                 i = len(fields)
-                fields.append("M0:0:A:.....:0")
+                fields.append("M0:0:R:.....:0")
             parts = fields[i].split(":")
             if req["op"] == "wheel":
                 if not self.wheel:

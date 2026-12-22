@@ -245,7 +245,7 @@ static void do_hello(i64 id) {
     reply_begin(&b, id);
     b_str(&b, "{\"build\":\"k1_gog_103\",\"caps\":{\"capture\":true,\"clock\":[\"virtual\"],\"context\":\"fiber\"");
     b_str(&b, ",\"dinput\":\"virtual_device\",\"gl_names\":\"virtual\",\"handles\":\"virtual\",\"heap\":\"arena\"");
-    b_str(&b, ",\"messages\":\"interpose\",\"restore\":false,\"poll_schema\":1,\"wire_revision\":3,\"tier_ceiling\":\"lab\",\"clock_modes\":[\"virtual\"],\"fiber\":true,\"ring\":true,\"input_paths\":[\"dinput\"],\"thread_models\":[\"slots\"],\"tick_source\":\"winmain_loop_head\",\"threads\":\"slots_serial\"}");
+    b_str(&b, ",\"messages\":\"interpose\",\"restore\":false,\"tick_verbclass\":true,\"poll_schema\":1,\"wire_revision\":3,\"tier_ceiling\":\"lab\",\"clock_modes\":[\"virtual\"],\"fiber\":true,\"ring\":true,\"input_paths\":[\"dinput\"],\"thread_models\":[\"slots\"],\"tick_source\":\"winmain_loop_head\",\"threads\":\"slots_serial\"}");
     b_str(&b, ",\"epoch\":1,\"exe_sha256\":\"");
     if (ok2) b_hex(&b, exe_sha, 32);
     b_str(&b, "\",\"hooks\":");
@@ -528,8 +528,8 @@ static void handle(char *line, u32 len, int phase) {
         memcpy(g_tier, t, strlen(t) + 1);
         g_tier_locked = 1;
         reply_begin(&b, id);
-        b_str(&b, "{\"allow\":[\"hello\",\"tier.lock\",\"clock\",\"subscribe\",\"ring.attach\",\"capture\",\"start\",\"step\",\"input\",\"wait\",\"digest\",\"mem.read\",\"semantic.read\",\"watch\",\"watch.rm\",\"gate\",\"restore\",\"verify\",\"stats\",\"bye\"");
-        if (k_streq(t, "lab")) b_str(&b, ",\"mem.write\"");
+        b_str(&b, "{\"allow\":[\"hello\",\"tier.lock\",\"clock\",\"subscribe\",\"ring.attach\",\"capture\",\"start\",\"step\",\"input\",\"wait\",\"digest\",\"mem.read\",\"semantic.read\",\"watch\",\"watch.rm\",\"gate\",\"verify\",\"stats\",\"bye\"");
+        if (k_streq(t, "lab")) b_str(&b, ",\"mem.write\",\"restore\"");
         b_str(&b, "],\"tier\":");
         b_jstr(&b, g_tier);
         b_ch(&b, '}');
@@ -561,6 +561,7 @@ static void handle(char *line, u32 len, int phase) {
             }
         }
         reply_begin(&b, id);
+        g_verbclass_tick |= VC_CLOCK;
         clock_ok = 1;
         b_str(&b, "{\"hooked\":");
         list_json(&b, g_hooks_list);
@@ -610,7 +611,9 @@ static void handle(char *line, u32 len, int phase) {
         msg_tick_reset();
         g_client_count = g_server_count = g_us_count = 0;
         g_start_id = id;
-        g_verbclass_acc = VC_GATE | VC_CLOCK;
+        g_verbclass_tick |= VC_GATE | VC_CLOCK;
+        if (g_capture_on) g_verbclass_tick |= VC_CAPTURE;
+        g_verbclass_acc = 0;
         g_release = 1;
         return;
     }
@@ -656,6 +659,7 @@ static void handle(char *line, u32 len, int phase) {
         return;
     }
     if (k_streq(verb, "input")) {
+        g_verbclass_tick |= VC_INPUT;
         parse_input(args, &g_input);
         set_note(args);
         reply_begin(&b, id);
@@ -789,6 +793,7 @@ static void handle(char *line, u32 len, int phase) {
             reply_err(id,"unsupported","gate release requires step"); return;
         }
         reply_begin(&b, id);
+        g_verbclass_tick |= VC_GATE;
         b_str(&b, "{\"held\":");
         b_str(&b, phase == 1 ? "true" : "false");
         b_str(&b, ",\"tick\":");
@@ -881,6 +886,10 @@ void wire_gate_hook(void) {
         b_u64(&b, g_gate.tick);
         b_str(&b, ",\"ext\":");
         b_u64(&b, g_msg_ext_n);
+        /* Keep controller actions outside the simulation digest. Both
+         * drivers save this exact per-commit mask in their side logs. */
+        b_str(&b, ",\"verbclass\":");
+        b_u64(&b, g_verbclass_tick);
         b_str(&b, ",\"run_us\":");
         b_u64(&b, run_us);
         b_str(&b, ",\"journal_us\":");

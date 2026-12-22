@@ -16,7 +16,7 @@ for f in kst_rt kst_hash kst_arena kst_capture kst_ctx kst_restore; do
     $Z cc $CFLAGS -DKST_NO_CRT_HELPERS -c "$STATE/$f.c" -o "$OBJ/$f.o"
     OBJS="$OBJS $OBJ/$f.o"
 done
-for f in rt alloc hash json patch clock threads vmem vhandle gl state dinput msg gate journal wire main; do
+for f in rt alloc hash json patch clock threads vmem vhandle gl state dinput msg gate journal wire movie main; do
     $Z cc $CFLAGS -c "$HERE/src/$f.c" -o "$OBJ/$f.o"
     OBJS="$OBJS $OBJ/$f.o"
 done

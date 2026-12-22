@@ -1,0 +1,22 @@
+#!/bin/sh
+# Install inside the offline guest. Run from a dedicated X11 login.
+set -eu
+umask 077
+cd "$HOME"
+mkdir -p .local/state/stasis
+cd .local/state/stasis
+exec >guest.log 2>&1
+movie=/run/stasis/source.ltm
+if [ ! -r "$movie" ] || [ ! -r /dev/ttyS0 ] || [ ! -w /dev/ttyS0 ]; then
+    echo 'Need qemu_fw_cfg, a host movie and access to the dedicated serial port.'
+    exit 1
+fi
+cp "$movie" source.ltm
+set -- libtas run source.ltm --machine-guest --out guest.tas
+if [ -f "$HOME/stasis/signals.json" ]; then
+    set -- "$@" --signals "$HOME/stasis/signals.json"
+fi
+if [ -f "$HOME/stasis/dinput8.dll" ]; then
+    set -- "$@" --game-trace "$HOME/stasis/dinput8.dll"
+fi
+exec telos --config "$HOME/stasis/telos.toml" "$@"
