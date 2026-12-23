@@ -290,6 +290,8 @@ The first column links to the supplied contract. F numbers refer to the [critica
 | [`include_dirs`](design/contract.md#L851) | CLI compiler and Gym search paths. | Used for score compilation. |
 | [`default_timeout_ticks`](design/contract.md#L852) | Supervisor and seek wait bound. | No live trigger support. |
 
+The active supervisor logs `@assert` as a notice. The preserved tools variant can evaluate assertions against journal entries, but that path has not been paired with this supervisor. Bundle reopening currently resolves a new configuration instead of restoring the recording's full configuration, so an assertion policy must be recorded and recovered before it can be treated consistently across branches and judge replays.
+
 ## `[env]`
 
 | Setting | Contract implementation | libTAS session |

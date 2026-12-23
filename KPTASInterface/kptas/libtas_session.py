@@ -65,7 +65,12 @@ def tool_in_path(name, env):
 
 def game_path(ctx, cfg, exe=None):
     if exe is not None:
-        return Path(exe).expanduser().resolve(strict=True)
+        path = Path(exe).expanduser()
+        # Resolve only after checking the final component; resolve() otherwise
+        # hides a symlink from the session's executable admission check.
+        if path.is_symlink():
+            raise TelosError("expected the Windows game executable, not a symlink")
+        return path.resolve(strict=True)
     game = cfg["game"]
     if not game["dir"]:
         raise TelosError("set game.dir in telos.toml or pass --exe")

@@ -10,6 +10,11 @@ See [live editing and limitations](live.md). The original audit describes f0b28e
 
 See [movie evidence and recovery](movie-evidence.md) for the managed workflow. The table records source changes and the remaining limits for each item. All runtime, build and runner checks are deferred.
 
+
+The active hands-off backend does not yet pair the preserved runtime/module attestation and focus checks with its input path. Its capability and the current tier assessor therefore cap hands-off recordings at lab, including older recordings assessed by this version. Their bytes and existing receipts are unchanged. Revisit the cap only after the evidence and its verification are integrated.
+
+The active legacy shim client now requires an explicit lab tier before writing a native restore set or restoring a file tree. The corresponding legacy C source restricts the restore verb to lab because this path does not implement recorded-root admission. Existing DLLs have not been rebuilt and external clients are not protected by the Python guard. Before tier lock, the capability object describes the shim’s raw abilities. After lock, the active client and supervisor hide native restore, hybrid and semantic seeks outside lab. The current assessor caps historical shim bundles containing restore operations at lab because it cannot establish their root admission. Historical bundle bytes and receipts are unchanged.
+
 | Item | Source in this branch | Remaining limit |
 |---|---|---|
 | 01 | Separate paired product launcher, wire v3 and poll schema identity, M1 and M2 clients. | Other product revisions require their own checkout and DLL. |

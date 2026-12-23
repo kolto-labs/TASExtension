@@ -17,3 +17,20 @@ demo/public/media/
 *.ltm
 *.ltm.bak
 *.tasview
+
+# Private local recordings, routes and saves.
+/data/tas/
+
+# Private local inventories, game data, runtime state and retained archives.
+/analysis/
+/archives/
+/config/
+/legacy-project/
+/metadata/
+/runtime/
+
+# Locally derived executable patch table.
+/KPTASInterface/native/shim/src/math_sites.inc
+
+# Separate unverified C++ shim build output.
+/KPTASInterface/native/shim/build-cpp/
