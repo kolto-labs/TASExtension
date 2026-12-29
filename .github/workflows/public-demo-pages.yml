@@ -21,6 +21,14 @@ jobs:
         with:
           ref: f3ebd8111e4ad8b4260ef0e98085698e6d7332e7
           persist-credentials: false
+      - name: Include the verified public recordings
+        run: |
+          footage="$RUNNER_TEMP/kptas-demo-footage-f65e3db.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            'https://github.com/kolto-labs/TASExtension/releases/download/public-demo-footage-f65e3db/kptas-demo-footage-f65e3db.tar.gz' \
+            -o "$footage"
+          printf '%s  %s\n' 'bcfe555c4559d13d7b8b0833f3502938f83921c024c85ac1af09b3271ab30e4e' "$footage" | sha256sum --check
+          tar --extract --gzip --no-same-owner --no-same-permissions --file "$footage" --directory demo/public
       - name: Upload public assets
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with:
